@@ -1,5 +1,6 @@
 use super::{assert_file, move_directory, read};
 use crate::operation::OperationService;
+use crate::text::policy::LineEndingOptions;
 use core::time::Duration;
 use std::{
     fs,
@@ -35,7 +36,11 @@ pub(super) fn wait_ready(child: &mut Child, path: &Path) {
 fn simultaneous_processes_share_history_and_serialize_file_edits() {
     let directory = tempfile::tempdir().unwrap();
     fs::write(directory.path().join("counter.txt"), "").unwrap();
-    let service = OperationService::open(&directory.path().join("history.lmdb")).unwrap();
+    let service = OperationService::open(
+        &directory.path().join("history.lmdb"),
+        LineEndingOptions::default(),
+    )
+    .unwrap();
     let mut children = (0_u8..4)
         .map(|index| {
             spawn(
@@ -64,7 +69,8 @@ fn simultaneous_processes_share_history_and_serialize_file_edits() {
 fn already_running_service_recovers_another_process_before_accepting_edits() {
     let directory = move_directory();
     let root = directory.path();
-    let service = OperationService::open(&root.join("history.lmdb")).unwrap();
+    let service =
+        OperationService::open(&root.join("history.lmdb"), LineEndingOptions::default()).unwrap();
     super::interruption::crash(root, "destination");
     let output = service.apply(&format!(
         "*** Begin Patch\n*** Add File: {}\n+next\n*** End Patch",
@@ -85,7 +91,8 @@ fn writer() {
     };
     let root = std::path::PathBuf::from(directory);
     let index = std::env::var("OPENPATCH_TEST_MODE").unwrap();
-    let service = OperationService::open(&root.join("history.lmdb")).unwrap();
+    let service =
+        OperationService::open(&root.join("history.lmdb"), LineEndingOptions::default()).unwrap();
     fs::write(root.join(format!("ready-{index}")), "").unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);
     while !root.join("start").exists() {

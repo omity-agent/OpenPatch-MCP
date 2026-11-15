@@ -1,8 +1,14 @@
-use crate::{parser::UpdateChunk, seek_sequence};
+use crate::{
+    parser::UpdateChunk,
+    seek_sequence,
+    text::{TextLine, policy::EditLineEndings},
+};
 use replacements::{Replacement, apply_replacements};
 use smallvec::SmallVec;
 mod diagnostic;
+mod insertion;
 mod matching;
+mod origins;
 mod replacements;
 pub(crate) struct DerivedContents {
     pub(crate) before_contents: DerivedText,
@@ -18,19 +24,25 @@ pub(crate) enum DerivedText {
 pub(crate) fn derive_new_contents(
     original_contents: &str,
     chunks: &[UpdateChunk],
+    policy: EditLineEndings,
 ) -> DerivedContents {
-    let mut original_lines = Vec::with_capacity(crate::text::line_count(original_contents));
-    original_lines.extend(original_contents.lines());
-    let plan = compute_replacements(&original_lines, chunks);
+    let original_lines: Vec<_> = crate::text::lines(original_contents).collect();
+    let source_lines: Vec<_> = original_lines.iter().map(|line| line.source).collect();
+    let search_index = seek_sequence::LineSearchIndex::new(&source_lines);
+    let plan = compute_replacements(&source_lines, chunks, &search_index);
     let before_contents = render_contents(
         original_contents,
         &original_lines,
         &plan.reverse_replacements,
+        EditLineEndings::Preserve,
+        &search_index,
     );
     let contents = render_contents(
         original_contents,
         &original_lines,
         &plan.forward_replacements,
+        policy,
+        &search_index,
     );
     DerivedContents {
         before_contents,
@@ -48,8 +60,8 @@ struct ReplacementPlan<'chunk> {
 fn compute_replacements<'chunk>(
     original_lines: &[&str],
     chunks: &'chunk [UpdateChunk],
+    search_index: &seek_sequence::LineSearchIndex<'_, '_>,
 ) -> ReplacementPlan<'chunk> {
-    let search_index = seek_sequence::LineSearchIndex::new(original_lines);
     let mut forward_replacements = SmallVec::with_capacity(chunks.len());
     let mut reverse_replacements = SmallVec::with_capacity(chunks.len());
     let mut errors = Vec::new();
@@ -61,7 +73,7 @@ fn compute_replacements<'chunk>(
         };
         match matching::plan_chunk(
             original_lines,
-            &search_index,
+            search_index,
             chunk,
             remaining_chunks,
             line_index,
@@ -88,11 +100,19 @@ fn compute_replacements<'chunk>(
 }
 fn render_contents(
     original_contents: &str,
-    lines: &[&str],
+    lines: &[TextLine<'_>],
     replacements: &[Replacement<'_>],
+    policy: EditLineEndings,
+    search_index: &seek_sequence::LineSearchIndex<'_, '_>,
 ) -> DerivedText {
     if replacements.is_empty() {
         return DerivedText::Original;
     }
-    DerivedText::Modified(apply_replacements(original_contents, lines, replacements))
+    DerivedText::Modified(apply_replacements(
+        original_contents,
+        lines,
+        replacements,
+        policy,
+        search_index,
+    ))
 }

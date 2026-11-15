@@ -2,23 +2,34 @@ mod apply;
 pub(crate) mod model;
 mod result;
 mod store;
+use crate::text::policy::LineEndingOptions;
 pub(crate) use result::PathContext;
 pub(crate) use result::{OperationOutput, PatchToolOutput};
 use store::HistoryStore;
 #[derive(Debug, Clone)]
 pub(crate) struct OperationService {
     history: alloc::sync::Arc<HistoryStore>,
+    line_endings: LineEndingOptions,
 }
 impl OperationService {
-    pub(crate) fn open_default() -> anyhow::Result<Self> {
-        Self::from_history(HistoryStore::open_default()?)
+    pub(crate) fn open_default(line_endings: LineEndingOptions) -> anyhow::Result<Self> {
+        Self::from_history(HistoryStore::open_default()?, line_endings)
     }
     #[cfg(test)]
-    pub(crate) fn open(database_path: &std::path::Path) -> anyhow::Result<Self> {
-        Self::from_history(HistoryStore::open(database_path)?)
+    pub(crate) fn open(
+        database_path: &std::path::Path,
+        line_endings: LineEndingOptions,
+    ) -> anyhow::Result<Self> {
+        Self::from_history(HistoryStore::open(database_path)?, line_endings)
     }
-    fn from_history(history: alloc::sync::Arc<HistoryStore>) -> anyhow::Result<Self> {
-        let service = Self { history };
+    fn from_history(
+        history: alloc::sync::Arc<HistoryStore>,
+        line_endings: LineEndingOptions,
+    ) -> anyhow::Result<Self> {
+        let service = Self {
+            history,
+            line_endings,
+        };
         drop(service.begin()?);
         Ok(service)
     }

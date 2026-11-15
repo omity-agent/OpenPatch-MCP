@@ -1,12 +1,15 @@
 use alloc::borrow::Cow;
+pub mod policy;
+mod scanning;
+pub(crate) use scanning::{TextLine, lines};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sequence {
+pub(crate) enum Sequence {
     Cr,
     CrLf,
     Lf,
 }
 impl Sequence {
-    const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Cr => "\r",
             Self::CrLf => "\r\n",
@@ -17,7 +20,6 @@ impl Sequence {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct LineEndings {
     selected: Sequence,
-    mixed: bool,
 }
 impl LineEndings {
     pub(crate) fn detect(contents: &str) -> Self {
@@ -50,7 +52,6 @@ impl LineEndings {
             } else {
                 detected.unwrap_or(Sequence::Lf)
             },
-            mixed,
         }
     }
     pub(crate) fn normalize(contents: &str) -> Cow<'_, str> {
@@ -100,16 +101,9 @@ impl LineEndings {
             Sequence::Lf => normalized,
         }
     }
-    pub(crate) const fn is_mixed(self) -> bool {
-        self.mixed
-    }
 }
 pub(crate) fn line_count(contents: &str) -> usize {
-    if contents.is_empty() {
-        0
-    } else {
-        bytecount::count(contents.as_bytes(), b'\n') + usize::from(!contents.ends_with('\n'))
-    }
+    lines(contents).count()
 }
 pub(crate) fn character_count(contents: &str) -> usize {
     if contents.is_ascii() {

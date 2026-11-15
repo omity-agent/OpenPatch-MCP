@@ -11,7 +11,7 @@ use super::{
     model::{Mutation, OperationId, OperationKind, PathRole},
     result::{Failure, FileStats, OperationOutput, Success},
 };
-use crate::parser::{ChunkLines, FileHunk, UpdateChunk};
+use crate::parser::{ChunkEndings, ChunkLines, EndingSource, FileHunk, UpdateChunk};
 pub(super) fn execute(service: &OperationService, patch: &str) -> OperationOutput {
     if patch.trim().is_empty() {
         return OperationOutput::failed(String::from("patch must not be empty"));
@@ -40,6 +40,8 @@ pub(super) fn execute_replacement(
             return output;
         }
     };
+    let (old_lines, old_endings) = replacement_lines(old_string);
+    let (new_lines, new_endings) = replacement_lines(new_string);
     batch::execute(
         service,
         vec![FileHunk::Update {
@@ -47,8 +49,10 @@ pub(super) fn execute_replacement(
             move_path: None,
             chunks: vec![UpdateChunk {
                 change_context: None,
-                old_lines: replacement_lines(old_string),
-                new_lines: replacement_lines(new_string),
+                old_lines,
+                new_lines,
+                old_endings,
+                new_endings,
                 is_end_of_file: false,
             }],
         }],
@@ -62,8 +66,10 @@ fn expanded_absolute_path(path: &str) -> anyhow::Result<std::path::PathBuf> {
     );
     Ok(expanded_path)
 }
-fn replacement_lines(value: &str) -> ChunkLines {
-    value.lines().map(str::to_owned).collect()
+fn replacement_lines(value: &str) -> (ChunkLines, ChunkEndings) {
+    crate::text::lines(value)
+        .map(|line| (line.content.to_owned(), EndingSource::Input(line.ending)))
+        .unzip()
 }
 fn success(mutation: &Mutation, id: OperationId) -> Success {
     let (before, after) = logical_stats(mutation);

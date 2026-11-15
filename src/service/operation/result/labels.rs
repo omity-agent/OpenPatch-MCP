@@ -45,14 +45,13 @@ impl PathLabels {
         let parts = relative
             .components()
             .filter_map(|component| match component {
-                Component::Prefix(prefix) => Some(format!(
-                    "[{}]",
+                Component::Prefix(prefix) => Some(
                     prefix
                         .as_os_str()
                         .to_string_lossy()
                         .trim_start_matches(['\\', '/'])
-                        .replace('\\', "/")
-                )),
+                        .replace('\\', "/"),
+                ),
                 Component::RootDir | Component::CurDir => None,
                 Component::ParentDir => Some(String::from("..")),
                 Component::Normal(name) => Some(name.to_string_lossy().into_owned()),

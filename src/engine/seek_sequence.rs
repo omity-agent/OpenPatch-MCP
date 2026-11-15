@@ -50,7 +50,10 @@ impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
         start: usize,
         eof: bool,
     ) -> Option<SequenceMatch> {
-        self.indexes.first()?.find(self.lines, pattern, start, eof)
+        self.indexes
+            .iter()
+            .take(2)
+            .find_map(|index| index.find(self.lines, pattern, start, eof))
     }
     #[must_use]
     pub(crate) fn closest(&self, pattern: &[String]) -> Option<SequenceMatch> {

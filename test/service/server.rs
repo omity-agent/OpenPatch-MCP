@@ -1,5 +1,6 @@
 use super::Application;
-use crate::service::cli::InputStyle;
+use crate::service::cli::{Cli, InputStyle};
+use crate::text::policy::LineEndingOptions;
 use rmcp::{
     ClientHandler, ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -18,8 +19,14 @@ async fn connect(
     directory: &tempfile::TempDir,
     style: InputStyle,
 ) -> (Client, tokio::task::JoinHandle<anyhow::Result<()>>) {
-    let application =
-        Application::with_database(&directory.path().join("history.lmdb"), style).unwrap();
+    let application = Application::with_database(
+        &directory.path().join("history.lmdb"),
+        Cli {
+            style,
+            line_endings: LineEndingOptions::default(),
+        },
+    )
+    .unwrap();
     verify_schemas(
         &application,
         match style {

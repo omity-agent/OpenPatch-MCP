@@ -5,6 +5,7 @@ use crate::operation::{
     model::{Mutation, OperationId, PathRole},
     store::Transition,
 };
+use crate::text::policy::LineEndingOptions;
 use core::time::Duration;
 use std::{fs, path::Path};
 pub(super) fn crash(directory: &Path, mode: &str) {
@@ -35,7 +36,9 @@ fn crashes_at_each_publication_boundary_roll_forward_once() {
         let root = directory.path();
         crash(root, stage);
         let id = read(root, "id");
-        let service = OperationService::open(&root.join("history.lmdb")).unwrap();
+        let service =
+            OperationService::open(&root.join("history.lmdb"), LineEndingOptions::default())
+                .unwrap();
         assert!(!root.join("source.txt").exists());
         assert_file(root, "destination.txt", "source");
         let store = store(&directory);
@@ -83,7 +86,8 @@ fn interrupted_undo_consumes_original_only_when_finalized() {
     assert_eq!(store.operations.len(&reader).unwrap(), 2);
     drop(reader);
     drop(guard);
-    let service = OperationService::open(&root.join("history.lmdb")).unwrap();
+    let service =
+        OperationService::open(&root.join("history.lmdb"), LineEndingOptions::default()).unwrap();
     let undo_id = read(root, "undo-id");
     assert!(service.undo(&[undo_id]).succeeded());
     assert!(!root.join("source.txt").exists());

@@ -5,7 +5,7 @@ use super::{
 use crate::{
     operation::model::{FileState, Mutation, OperationKind},
     parser::UpdateChunk,
-    text::LineEndings,
+    text::policy::EditLineEndings,
 };
 use anyhow::Context as _;
 use smallvec::SmallVec;
@@ -14,6 +14,7 @@ pub(super) fn plan(
     path: PathBuf,
     move_path: Option<PathBuf>,
     chunks: &[UpdateChunk],
+    line_endings: EditLineEndings,
     snapshot: &mut impl FnMut(&Path, &str) -> anyhow::Result<FileState>,
 ) -> anyhow::Result<PlannedHunk> {
     let source_observed = snapshot(&path, "Failed to read file to update")?;
@@ -28,24 +29,14 @@ pub(super) fn plan(
             1,
         )
     } else {
-        let line_endings = LineEndings::detect(original);
-        let normalized_original = LineEndings::normalize(original);
-        let derived = derive_new_contents(&normalized_original, chunks);
+        let derived = derive_new_contents(original, chunks, line_endings);
         (
             state_from_derived(
                 derived.before_contents,
                 &source_observed,
-                line_endings,
-                false,
-                &normalized_original,
+                EditLineEndings::Preserve,
             ),
-            state_from_derived(
-                derived.contents,
-                &source_observed,
-                line_endings,
-                true,
-                &normalized_original,
-            ),
+            state_from_derived(derived.contents, &source_observed, line_endings),
             derived.errors,
             derived.applied_chunks,
         )
@@ -85,15 +76,18 @@ pub(super) fn plan(
 fn state_from_derived(
     derived: DerivedText,
     original: &FileState,
-    line_endings: LineEndings,
-    normalize_mixed_original: bool,
-    normalized_original: &str,
+    line_endings: EditLineEndings,
 ) -> FileState {
     match derived {
-        DerivedText::Original if !normalize_mixed_original || !line_endings.is_mixed() => {
-            original.clone()
-        }
-        DerivedText::Original => FileState::present(normalized_original.to_owned()),
-        DerivedText::Modified(modified) => FileState::present(line_endings.render(modified)),
+        DerivedText::Original if line_endings.forced_sequence().is_none() => original.clone(),
+        DerivedText::Original => FileState::present(
+            line_endings.render(
+                original
+                    .contents()
+                    .unwrap_or_else(|| panic!("updated file must exist"))
+                    .to_owned(),
+            ),
+        ),
+        DerivedText::Modified(modified) => FileState::present(modified),
     }
 }

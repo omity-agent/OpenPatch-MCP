@@ -3,6 +3,9 @@ use anyhow::Context as _;
 use diffy::DiffOptions;
 const CONFLICT_REASON: &str = "current file changes conflict with the operation being undone";
 pub(super) fn reverse_contents(before: &str, after: &str, current: &str) -> anyhow::Result<String> {
+    if current == after {
+        return Ok(before.to_owned());
+    }
     let line_endings = LineEndings::detect(current);
     let normalized_before = LineEndings::normalize(before);
     let normalized_after = LineEndings::normalize(after);

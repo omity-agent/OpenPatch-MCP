@@ -9,6 +9,10 @@ enum Rule {
     IgnoreEmptyLines,
 }
 const RULES: &[Rule] = &[
+    //安全保守的靠前
+    Rule::Transform(whitespace::line_endings),
+    Rule::Transform(characters::canonical_equivalence),
+    Rule::Transform(whitespace::trailing),
     Rule::Trim,
     Rule::Transform(characters::ignore_invisible),
     Rule::Transform(whitespace::unicode_spaces),
@@ -18,6 +22,7 @@ const RULES: &[Rule] = &[
     Rule::IgnoreEmptyLines,
     Rule::Transform(whitespace::collapse_spaces),
     Rule::Transform(confusables::cross_script),
+    //高风险激进的靠后
 ];
 #[derive(Clone, Copy)]
 pub(super) struct RuleChain(&'static [Rule]);

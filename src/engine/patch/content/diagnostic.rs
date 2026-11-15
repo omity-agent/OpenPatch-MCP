@@ -11,12 +11,21 @@ pub(super) fn match_failure_reason(
     let Some(end) = closest.start.checked_add(closest.length) else {
         panic!("closest match range must be valid");
     };
-    let Some(lines) = original_lines.get(closest.start..end) else {
+    let context_start = closest.start.saturating_sub(1);
+    let context_end = end + usize::from(end < original_lines.len());
+    let Some(lines) = original_lines.get(context_start..context_end) else {
         panic!("closest match range must reference original lines");
     };
     let target_fragment = lines
         .iter()
-        .map(|line| line.trim_end_matches('\r'))
+        .enumerate()
+        .map(|(offset, line)| {
+            format!(
+                "{}: {}",
+                context_start + offset + 1,
+                line.trim_end_matches(['\r', '\n'])
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n");
     format_closest_match(message, &target_fragment)

@@ -1,7 +1,7 @@
 use crate::{
     operation::model::{FileState, Mutation, OperationKind},
     parser::FileHunk,
-    text::LineEndings,
+    text::policy::{CreateLineEndings, LineEndingOptions},
 };
 use smallvec::{SmallVec, smallvec};
 use std::path::{Path, PathBuf};
@@ -11,25 +11,27 @@ pub(crate) struct PlannedHunk {
 }
 pub(crate) fn plan_hunk(
     hunk: FileHunk,
+    line_endings: LineEndingOptions,
     snapshot: &mut impl FnMut(&Path, &str) -> anyhow::Result<FileState>,
 ) -> anyhow::Result<PlannedHunk> {
     match hunk {
-        FileHunk::Add { path, contents } => plan_add(path, contents, snapshot),
+        FileHunk::Add { path, contents } => plan_add(path, contents, line_endings.create, snapshot),
         FileHunk::Delete { path } => plan_delete(path, snapshot),
         FileHunk::Update {
             path,
             move_path,
             chunks,
-        } => super::updating::plan(path, move_path, &chunks, snapshot),
+        } => super::updating::plan(path, move_path, &chunks, line_endings.edit, snapshot),
     }
 }
 fn plan_add(
     path: PathBuf,
     contents: String,
+    line_endings: CreateLineEndings,
     snapshot: &mut impl FnMut(&Path, &str) -> anyhow::Result<FileState>,
 ) -> anyhow::Result<PlannedHunk> {
     let observed = snapshot(&path, "Failed to inspect file before adding")?;
-    let proposed_after = FileState::present(LineEndings::normalize_owned(contents));
+    let proposed_after = FileState::present(line_endings.render(contents));
     let (before, after) = if observed == proposed_after {
         (FileState::Missing, observed)
     } else {

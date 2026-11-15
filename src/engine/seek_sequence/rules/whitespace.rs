@@ -1,6 +1,13 @@
 use super::map_characters;
 use alloc::borrow::Cow;
 use icu_properties::{CodePointMapData, props::GeneralCategory};
+pub(super) fn line_endings(source: &str) -> Cow<'_, str> {
+    let without_lf = source.strip_suffix('\n').unwrap_or(source);
+    Cow::Borrowed(without_lf.strip_suffix('\r').unwrap_or(without_lf))
+}
+pub(super) fn trailing(source: &str) -> Cow<'_, str> {
+    Cow::Borrowed(source.trim_end())
+}
 pub(super) fn unicode_spaces(source: &str) -> Cow<'_, str> {
     if source.is_ascii() {
         return Cow::Borrowed(source);

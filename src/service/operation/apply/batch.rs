@@ -20,7 +20,7 @@ pub(super) fn execute(service: &OperationService, hunks: Vec<FileHunk>) -> Opera
             return output;
         }
     };
-    let plan = workspace::plan(hunks);
+    let plan = workspace::plan(hunks, service.line_endings);
     for failure in plan.failures {
         output.push_failure(failure);
     }

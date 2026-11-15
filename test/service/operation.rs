@@ -1,4 +1,5 @@
 use super::{OperationService, model::OperationId, result::OperationOutput};
+use crate::text::policy::LineEndingOptions;
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -13,8 +14,8 @@ mod relocation;
 mod repetition;
 #[path = "operation/replacement.rs"]
 mod replacement;
-#[path = "operation/rules.rs"]
-mod rules;
+#[path = "operation/tolerance.rs"]
+mod tolerance;
 #[path = "operation/validation.rs"]
 mod validation;
 fn id_from(output: &str) -> String {
@@ -41,7 +42,11 @@ fn undo(service: &OperationService, id: &str) -> OperationOutput {
     output
 }
 fn service(directory: &tempfile::TempDir) -> OperationService {
-    OperationService::open(&directory.path().join("history.lmdb")).unwrap()
+    OperationService::open(
+        &directory.path().join("history.lmdb"),
+        LineEndingOptions::default(),
+    )
+    .unwrap()
 }
 fn target(contents: &str) -> (tempfile::TempDir, OperationService, PathBuf) {
     let directory = tempfile::tempdir().unwrap();

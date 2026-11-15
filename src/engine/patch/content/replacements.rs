@@ -1,52 +1,137 @@
-pub(super) type Replacement<'new> = (usize, usize, &'new [String]);
+use crate::{
+    parser::EndingSource,
+    seek_sequence::LineSearchIndex,
+    text::{Sequence, TextLine, policy::EditLineEndings},
+};
+pub(super) struct Replacement<'new> {
+    start: usize,
+    removed: usize,
+    matched_lines: &'new [String],
+    lines: &'new [String],
+    endings: &'new [EndingSource],
+}
+impl<'new> Replacement<'new> {
+    pub(super) const fn new(
+        start: usize,
+        removed: usize,
+        matched_lines: &'new [String],
+        lines: &'new [String],
+        endings: &'new [EndingSource],
+    ) -> Self {
+        Self {
+            start,
+            removed,
+            matched_lines,
+            lines,
+            endings,
+        }
+    }
+}
 pub(super) fn apply_replacements(
     original_contents: &str,
-    lines: &[&str],
+    lines: &[TextLine<'_>],
     replacements: &[Replacement<'_>],
+    policy: EditLineEndings,
+    search_index: &LineSearchIndex<'_, '_>,
 ) -> String {
     let mut result = String::with_capacity(original_contents.len());
     let mut source_index = 0;
-    let mut line_written = false;
+    let mut pending_ending = None;
     for replacement in replacements {
-        let start_index = replacement.0;
-        let old_length = replacement.1;
         assert!(
-            source_index <= start_index,
+            source_index <= replacement.start,
             "replacement ranges must be ordered and in bounds"
         );
-        append_lines(
+        append_original(
             &mut result,
-            lines[source_index..start_index]
-                .iter()
-                .copied()
-                .chain(replacement.2.iter().map(String::as_str)),
-            &mut line_written,
+            &lines[source_index..replacement.start],
+            policy,
+            &mut pending_ending,
         );
-        let Some(next_index) = start_index.checked_add(old_length) else {
+        let positions = super::origins::locate(
+            replacement.matched_lines,
+            lines,
+            search_index,
+            replacement.start,
+            replacement.removed,
+        );
+        let mut original_offset = 0;
+        for (content, source) in replacement.lines.iter().zip(replacement.endings) {
+            if let &EndingSource::Original { line, input: _ } = source {
+                original_offset = line;
+            }
+            let position = positions
+                .get(original_offset)
+                .or_else(|| positions.last())
+                .copied()
+                .unwrap_or_else(|| replacement.start.saturating_sub(1));
+            let original_ending = neighboring_ending(lines, position);
+            let selected = match (policy, *source) {
+                (EditLineEndings::Preserve, EndingSource::Input(Some(ending))) => ending,
+                _ => original_ending,
+            };
+            append_line(
+                &mut result,
+                content,
+                policy.forced_sequence().unwrap_or(selected),
+                &mut pending_ending,
+            );
+            original_offset += 1;
+        }
+        let Some(next_index) = replacement.start.checked_add(replacement.removed) else {
             panic!("replacement ranges must be ordered and in bounds");
         };
         source_index = next_index;
     }
-    append_lines(
+    append_original(
         &mut result,
-        lines[source_index..].iter().copied(),
-        &mut line_written,
+        &lines[source_index..],
+        policy,
+        &mut pending_ending,
     );
-    if line_written && original_contents.ends_with('\n') {
-        result.push('\n');
+    if lines.last().is_some_and(|line| line.ending.is_some())
+        && let Some(ending) = pending_ending
+    {
+        result.push_str(ending.as_str());
     }
     result
 }
-fn append_lines<'line>(
+fn neighboring_ending(lines: &[TextLine<'_>], position: usize) -> Sequence {
+    lines
+        .get(position)
+        .or_else(|| lines.last())
+        .and_then(|line| line.ending)
+        .or_else(|| lines.get(position.saturating_sub(1))?.ending)
+        .unwrap_or(Sequence::Lf)
+}
+fn append_original(
     result: &mut String,
-    lines: impl Iterator<Item = &'line str>,
-    line_written: &mut bool,
+    lines: &[TextLine<'_>],
+    policy: EditLineEndings,
+    pending_ending: &mut Option<Sequence>,
 ) {
     for line in lines {
-        if *line_written {
-            result.push('\n');
-        }
-        result.push_str(line);
-        *line_written = true;
+        append_line(
+            result,
+            line.content,
+            policy
+                .forced_sequence()
+                .or(line.ending)
+                .or(*pending_ending)
+                .unwrap_or(Sequence::Lf),
+            pending_ending,
+        );
     }
+}
+fn append_line(
+    result: &mut String,
+    content: &str,
+    ending: Sequence,
+    pending_ending: &mut Option<Sequence>,
+) {
+    if let Some(previous) = *pending_ending {
+        result.push_str(previous.as_str());
+    }
+    result.push_str(content);
+    *pending_ending = Some(ending);
 }

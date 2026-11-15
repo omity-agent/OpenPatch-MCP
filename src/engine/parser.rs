@@ -48,12 +48,47 @@ impl FileHunk {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateChunk {
-    pub change_context: Option<String>,
-    pub old_lines: ChunkLines,
-    pub new_lines: ChunkLines,
-    pub is_end_of_file: bool,
+    pub(crate) change_context: Option<String>,
+    pub(crate) old_lines: ChunkLines,
+    pub(crate) new_lines: ChunkLines,
+    pub(crate) old_endings: ChunkEndings,
+    pub(crate) new_endings: ChunkEndings,
+    pub(crate) is_end_of_file: bool,
 }
 pub(crate) type ChunkLines = SmallVec<[String; 4]>;
+pub(crate) type ChunkEndings = SmallVec<[EndingSource; 4]>;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EndingSource {
+    Input(Option<crate::text::Sequence>),
+    Original {
+        line: usize,
+        input: Option<crate::text::Sequence>,
+    },
+}
+pub(crate) fn search_lines(lines: &[String], endings: &[EndingSource]) -> ChunkLines {
+    assert_eq!(
+        lines.len(),
+        endings.len(),
+        "each patch line must have an ending source"
+    );
+    lines
+        .iter()
+        .zip(endings)
+        .map(|(content, source)| {
+            let sequence = match *source {
+                EndingSource::Input(sequence)
+                | EndingSource::Original {
+                    input: sequence,
+                    line: _,
+                } => sequence,
+            };
+            format!(
+                "{content}{}",
+                sequence.map_or("", crate::text::Sequence::as_str)
+            )
+        })
+        .collect()
+}
 #[derive(Debug, Clone, PartialEq, Eq, thiserror :: Error)]
 pub enum ParseFailure {
     #[error("Invalid patch: {0}")]

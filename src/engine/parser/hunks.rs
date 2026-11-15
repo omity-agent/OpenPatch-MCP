@@ -4,13 +4,14 @@ use crate::{
         UPDATE_FILE_MARKER, chunks::parse_chunk,
     },
     path_expansion::expand_path,
+    text::TextLine,
 };
 use std::path::PathBuf;
-pub(crate) fn parse_hunks(lines: &[&str]) -> Result<Vec<FileHunk>, ParseFailure> {
+pub(crate) fn parse_hunks(lines: &[TextLine<'_>]) -> Result<Vec<FileHunk>, ParseFailure> {
     let mut hunks = Vec::with_capacity(lines.len().saturating_div(3));
     let mut index = 1;
     while index + 1 < lines.len() {
-        let Some(line) = lines.get(index).map(|line| line.trim()) else {
+        let Some(line) = lines.get(index).map(|line| line.content.trim()) else {
             break;
         };
         if let Some(path) = line.strip_prefix(ADD_FILE_MARKER) {
@@ -36,7 +37,7 @@ pub(crate) fn parse_hunks(lines: &[&str]) -> Result<Vec<FileHunk>, ParseFailure>
     Ok(hunks)
 }
 fn parse_add(
-    lines: &[&str],
+    lines: &[TextLine<'_>],
     marker_index: usize,
     path: &str,
 ) -> Result<(FileHunk, usize), ParseFailure> {
@@ -46,17 +47,19 @@ fn parse_add(
         let Some(line) = lines.get(index).copied() else {
             break;
         };
-        if is_file_marker(line.trim()) {
+        if is_file_marker(line.content.trim()) {
             break;
         }
-        let Some(content) = line.strip_prefix('+') else {
+        let Some(content) = line.content.strip_prefix('+') else {
             return Err(ParseFailure::hunk(
                 index + 1,
                 "add file lines must start with '+'",
             ));
         };
         contents.push_str(content);
-        contents.push('\n');
+        if let Some(ending) = line.ending {
+            contents.push_str(ending.as_str());
+        }
         index += 1;
     }
     Ok((
@@ -68,7 +71,7 @@ fn parse_add(
     ))
 }
 fn parse_update(
-    lines: &[&str],
+    lines: &[TextLine<'_>],
     marker_index: usize,
     path: &str,
 ) -> Result<(FileHunk, usize), ParseFailure> {
@@ -82,7 +85,7 @@ fn parse_update(
         let Some(line) = lines.get(index).copied() else {
             break;
         };
-        if is_file_marker(line.trim_end()) {
+        if is_file_marker(line.content.trim_end()) {
             break;
         }
         let (chunk, next_index) = parse_chunk(lines, index, chunks.is_empty())?;
@@ -104,11 +107,11 @@ fn parse_update(
         index,
     ))
 }
-fn parse_move_path(lines: &[&str], index: usize) -> Result<Option<PathBuf>, ParseFailure> {
+fn parse_move_path(lines: &[TextLine<'_>], index: usize) -> Result<Option<PathBuf>, ParseFailure> {
     let Some(line) = lines.get(index) else {
         return Ok(None);
     };
-    let Some(path_text) = line.trim_end().strip_prefix(MOVE_TO_MARKER) else {
+    let Some(path_text) = line.content.trim_end().strip_prefix(MOVE_TO_MARKER) else {
         return Ok(None);
     };
     Ok(Some(parse_path(path_text, index)?))

@@ -5,7 +5,7 @@ use super::{
     },
     files,
 };
-use crate::parser::FileHunk;
+use crate::{parser::FileHunk, text::policy::LineEndingOptions};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use std::path::{Path, PathBuf};
@@ -32,13 +32,13 @@ pub(super) struct VirtualFile {
     pub(super) logical_before: Option<FileState>,
     pub(super) first_order: usize,
 }
-pub(super) fn plan(hunks: Vec<FileHunk>) -> BatchPlan {
+pub(super) fn plan(hunks: Vec<FileHunk>, line_endings: LineEndingOptions) -> BatchPlan {
     let mut workspace = Workspace::default();
     let mut failures = Vec::new();
     for hunk in hunks {
         let (kind, path) = crate::patch::hunk_context(&hunk);
         let chunk_path = hunk.paths().0.clone();
-        let planned = crate::patch::plan_hunk(hunk, &mut |snapshot_path, action| {
+        let planned = crate::patch::plan_hunk(hunk, line_endings, &mut |snapshot_path, action| {
             workspace.snapshot(snapshot_path, action)
         });
         match planned {

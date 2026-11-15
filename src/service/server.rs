@@ -1,6 +1,6 @@
 use crate::{
     operation::{OperationOutput, OperationService},
-    service::cli::InputStyle,
+    service::cli::{Cli, InputStyle},
 };
 use rmcp::{
     ErrorData as McpError, ServerHandler,
@@ -36,17 +36,17 @@ pub struct UndoPatchRequest {
 }
 impl Application {
     #[inline]
-    pub fn new(style: InputStyle) -> anyhow::Result<Self> {
+    pub fn new(cli: Cli) -> anyhow::Result<Self> {
         Ok(Self {
-            tool_router: Self::tool_router(style)?,
-            service: OperationService::open_default()?,
+            tool_router: Self::tool_router(cli.style)?,
+            service: OperationService::open_default(cli.line_endings)?,
         })
     }
     #[cfg(test)]
-    fn with_database(path: &std::path::Path, style: InputStyle) -> anyhow::Result<Self> {
+    fn with_database(path: &std::path::Path, cli: Cli) -> anyhow::Result<Self> {
         Ok(Self {
-            tool_router: Self::tool_router(style)?,
-            service: OperationService::open(path)?,
+            tool_router: Self::tool_router(cli.style)?,
+            service: OperationService::open(path, cli.line_endings)?,
         })
     }
     fn tool_router(style: InputStyle) -> anyhow::Result<ToolRouter<Self>> {

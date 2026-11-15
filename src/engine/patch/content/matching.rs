@@ -17,43 +17,70 @@ pub(super) fn plan_chunk<'chunk>(
         None => line_index,
     };
     if chunk.old_lines.is_empty() {
-        return plan_insertion(original_lines, chunk, remaining_chunks, search_start);
+        return super::insertion::plan(
+            original_lines,
+            search_index,
+            chunk,
+            remaining_chunks,
+            search_start,
+        );
     }
     let old_lines = chunk.old_lines.as_slice();
     let new_lines = chunk.new_lines.as_slice();
+    let old_pattern = crate::parser::search_lines(old_lines, &chunk.old_endings);
+    let new_pattern = crate::parser::search_lines(new_lines, &chunk.new_endings);
     if let Some(sequence_match) =
-        search_index.seek_exact(old_lines, search_start, chunk.is_end_of_file)
+        search_index.seek_exact(&old_pattern, search_start, chunk.is_end_of_file)
     {
-        return Ok(forward_plan(sequence_match, new_lines));
+        return Ok(forward_plan(sequence_match, old_lines, new_lines, chunk));
     }
     if !new_lines.is_empty()
         && let Some(sequence_match) =
-            search_index.seek_exact(new_lines, search_start, chunk.is_end_of_file)
+            search_index.seek_exact(&new_pattern, search_start, chunk.is_end_of_file)
     {
-        return Ok(reverse_plan(sequence_match, old_lines));
+        return Ok(reverse_plan(sequence_match, old_lines, new_lines, chunk));
     }
     let (fallback_old, fallback_new) = without_logical_trailing_empty(old_lines, new_lines);
+    let fallback_old_pattern = &old_pattern[..fallback_old.len()];
+    let fallback_new_pattern = &new_pattern[..fallback_new.len()];
     if fallback_old.len() != old_lines.len() {
         if let Some(sequence_match) =
-            search_index.seek_exact(fallback_old, search_start, chunk.is_end_of_file)
+            search_index.seek_exact(fallback_old_pattern, search_start, chunk.is_end_of_file)
         {
-            return Ok(forward_plan(sequence_match, fallback_new));
+            return Ok(forward_plan(
+                sequence_match,
+                fallback_old,
+                fallback_new,
+                chunk,
+            ));
         }
         if !fallback_new.is_empty()
             && let Some(sequence_match) =
-                search_index.seek_exact(fallback_new, search_start, chunk.is_end_of_file)
+                search_index.seek_exact(fallback_new_pattern, search_start, chunk.is_end_of_file)
         {
-            return Ok(reverse_plan(sequence_match, fallback_old));
+            return Ok(reverse_plan(
+                sequence_match,
+                fallback_old,
+                fallback_new,
+                chunk,
+            ));
         }
     }
-    if let Some(sequence_match) = search_index.seek(old_lines, search_start, chunk.is_end_of_file) {
-        return Ok(forward_plan(sequence_match, new_lines));
+    if let Some(sequence_match) =
+        search_index.seek(&old_pattern, search_start, chunk.is_end_of_file)
+    {
+        return Ok(forward_plan(sequence_match, old_lines, new_lines, chunk));
     }
     if fallback_old.len() != old_lines.len()
         && let Some(sequence_match) =
-            search_index.seek(fallback_old, search_start, chunk.is_end_of_file)
+            search_index.seek(fallback_old_pattern, search_start, chunk.is_end_of_file)
     {
-        return Ok(forward_plan(sequence_match, fallback_new));
+        return Ok(forward_plan(
+            sequence_match,
+            fallback_old,
+            fallback_new,
+            chunk,
+        ));
     }
     if fallback_new.is_empty() {
         let insertion_index = if chunk.is_end_of_file {
@@ -63,7 +90,13 @@ pub(super) fn plan_chunk<'chunk>(
         };
         return Ok(ChunkPlan {
             forward: None,
-            reverse: Some((insertion_index, 0, fallback_old)),
+            reverse: Some(Replacement::new(
+                insertion_index,
+                0,
+                &[],
+                fallback_old,
+                &chunk.old_endings,
+            )),
             next_line_index: insertion_index,
         });
     }
@@ -74,23 +107,39 @@ pub(super) fn plan_chunk<'chunk>(
         fallback_old,
     ));
 }
-const fn forward_plan(
+fn forward_plan<'chunk>(
     sequence_match: crate::seek_sequence::SequenceMatch,
-    new_lines: &[String],
-) -> ChunkPlan<'_> {
+    old_lines: &'chunk [String],
+    new_lines: &'chunk [String],
+    chunk: &'chunk UpdateChunk,
+) -> ChunkPlan<'chunk> {
     ChunkPlan {
-        forward: Some((sequence_match.start, sequence_match.length, new_lines)),
+        forward: Some(Replacement::new(
+            sequence_match.start,
+            sequence_match.length,
+            old_lines,
+            new_lines,
+            &chunk.new_endings,
+        )),
         reverse: None,
         next_line_index: sequence_match.start + sequence_match.length,
     }
 }
-const fn reverse_plan(
+fn reverse_plan<'chunk>(
     sequence_match: crate::seek_sequence::SequenceMatch,
-    old_lines: &[String],
-) -> ChunkPlan<'_> {
+    old_lines: &'chunk [String],
+    new_lines: &'chunk [String],
+    chunk: &'chunk UpdateChunk,
+) -> ChunkPlan<'chunk> {
     ChunkPlan {
         forward: None,
-        reverse: Some((sequence_match.start, sequence_match.length, old_lines)),
+        reverse: Some(Replacement::new(
+            sequence_match.start,
+            sequence_match.length,
+            new_lines,
+            old_lines,
+            &chunk.old_endings,
+        )),
         next_line_index: sequence_match.start + sequence_match.length,
     }
 }
@@ -125,47 +174,4 @@ fn without_logical_trailing_empty<'chunk>(
         .strip_suffix(&[String::new()])
         .unwrap_or(new_lines);
     (old_prefix, adjusted_new)
-}
-fn plan_insertion<'chunk>(
-    original_lines: &[&str],
-    chunk: &'chunk UpdateChunk,
-    remaining_chunks: &'chunk [UpdateChunk],
-    line_index: usize,
-) -> anyhow::Result<ChunkPlan<'chunk>> {
-    let insertion_index = original_lines.len();
-    let new_lines = chunk.new_lines.as_slice();
-    let insertion_run = remaining_chunks
-        .iter()
-        .take_while(|candidate| candidate.old_lines.is_empty());
-    let inserted_line_count = insertion_run
-        .clone()
-        .try_fold(0_usize, |count, candidate| {
-            count
-                .checked_add(candidate.new_lines.len())
-                .ok_or_else(|| anyhow::anyhow!("inserted line count overflowed"))
-        })?;
-    let already_inserted = insertion_index
-        .checked_sub(inserted_line_count)
-        .filter(|start| *start >= line_index)
-        .filter(|start| {
-            original_lines
-                .get(*start..insertion_index)
-                .is_some_and(|actual| {
-                    actual.iter().copied().eq(insertion_run
-                        .clone()
-                        .flat_map(|candidate| candidate.new_lines.iter().map(String::as_str)))
-                })
-        });
-    Ok(already_inserted.map_or(
-        ChunkPlan {
-            forward: Some((insertion_index, 0, new_lines)),
-            reverse: None,
-            next_line_index: insertion_index,
-        },
-        |start| ChunkPlan {
-            forward: None,
-            reverse: Some((start, new_lines.len(), chunk.old_lines.as_slice())),
-            next_line_index: start + new_lines.len(),
-        },
-    ))
 }
