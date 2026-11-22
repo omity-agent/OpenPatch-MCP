@@ -41,7 +41,9 @@ impl PathLabels {
     pub(super) fn display(&self, path: &Path) -> String {
         let relative = path
             .strip_prefix(&self.base)
-            .unwrap_or_else(|_| path.file_name().map_or_else(|| Path::new("."), Path::new));
+            .ok()
+            .filter(|suffix| !suffix.has_root())
+            .unwrap_or_else(|| path.file_name().map_or_else(|| Path::new("."), Path::new));
         let parts = relative
             .components()
             .filter_map(|component| match component {

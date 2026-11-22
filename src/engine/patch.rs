@@ -1,4 +1,6 @@
-pub(crate) mod content;
+mod addressing;
+mod content;
 mod planning;
 mod updating;
-pub(crate) use planning::{hunk_context, plan_hunk};
+pub(crate) use addressing::WorkingDirectory;
+pub(crate) use planning::{SnapshotRequest, hunk_context, plan_hunk};

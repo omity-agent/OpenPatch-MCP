@@ -1,11 +1,16 @@
 use super::{
     super::{
+        PathContext,
         model::{FileState, FileStates, Mutation, OperationKind, PathRole},
         result::Failure,
     },
     files,
 };
-use crate::{parser::FileHunk, text::policy::LineEndingOptions};
+use crate::{
+    parser::FileHunk,
+    patch::{SnapshotRequest, WorkingDirectory},
+    text::policy::LineEndingOptions,
+};
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
 use std::path::{Path, PathBuf};
@@ -35,12 +40,22 @@ pub(super) struct VirtualFile {
 pub(super) fn plan(hunks: Vec<FileHunk>, line_endings: LineEndingOptions) -> BatchPlan {
     let mut workspace = Workspace::default();
     let mut failures = Vec::new();
+    let directory = WorkingDirectory::default();
     for hunk in hunks {
-        let (kind, path) = crate::patch::hunk_context(&hunk);
-        let chunk_path = hunk.paths().0.clone();
-        let planned = crate::patch::plan_hunk(hunk, line_endings, &mut |snapshot_path, action| {
-            workspace.snapshot(snapshot_path, action)
-        });
+        let (original_kind, original_path) = crate::patch::hunk_context(&hunk);
+        let resolved = match directory.bind_hunk(hunk) {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                failures.push(Failure::file(original_kind, original_path, error));
+                continue;
+            }
+        };
+        let (kind, path) = crate::patch::hunk_context(&resolved);
+        let chunk_path = resolved.paths().0.as_ref().to_path_buf();
+        let planned =
+            crate::patch::plan_hunk(resolved, line_endings, &mut |snapshot_path, request| {
+                workspace.snapshot(snapshot_path, request)
+            });
         match planned {
             Ok(planned_hunk) => {
                 for reason in planned_hunk.chunk_errors {
@@ -71,11 +86,24 @@ pub(super) fn plan(hunks: Vec<FileHunk>, line_endings: LineEndingOptions) -> Bat
     }
 }
 impl Workspace {
-    fn snapshot(&mut self, path: &Path, action: &str) -> anyhow::Result<FileState> {
+    fn snapshot(&mut self, path: &Path, request: SnapshotRequest) -> anyhow::Result<FileState> {
         if let Some(file) = self.files.get(path) {
+            if request == SnapshotRequest::VacantMoveTarget {
+                require_vacant_destination(path, file.current == FileState::Missing)?;
+            }
             return Ok(file.current.clone());
         }
-        let observed = files::snapshot(path, action)?;
+        let observed = match request {
+            SnapshotRequest::ReadText(action) => files::snapshot(path, action)?,
+            SnapshotRequest::VacantMoveTarget => {
+                let missing = files::is_missing(path).map_err(|error| {
+                    PathContext::new("Failed to inspect relative move destination", path)
+                        .with_source(error)
+                })?;
+                require_vacant_destination(path, missing)?;
+                FileState::Missing
+            }
+        };
         let origin = matches!(observed, FileState::Present(_)).then(|| path.to_owned());
         self.files.insert(
             path.to_owned(),
@@ -135,4 +163,14 @@ impl Workspace {
             .get_mut(path)
             .ok_or_else(|| anyhow::anyhow!("planned path has no virtual file state"))
     }
+}
+fn require_vacant_destination(path: &Path, missing: bool) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        missing,
+        PathContext::new(
+            "Relative move destination already exists; use an absolute path to overwrite it",
+            path,
+        )
+    );
+    Ok(())
 }

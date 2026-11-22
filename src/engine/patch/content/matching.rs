@@ -107,7 +107,7 @@ pub(super) fn plan_chunk<'chunk>(
         fallback_old,
     ));
 }
-fn forward_plan<'chunk>(
+pub(super) fn forward_plan<'chunk>(
     sequence_match: crate::seek_sequence::SequenceMatch,
     old_lines: &'chunk [String],
     new_lines: &'chunk [String],

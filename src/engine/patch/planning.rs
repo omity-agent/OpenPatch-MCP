@@ -1,3 +1,4 @@
+use super::addressing::BoundPath;
 use crate::{
     operation::model::{FileState, Mutation, OperationKind},
     parser::FileHunk,
@@ -9,14 +10,21 @@ pub(crate) struct PlannedHunk {
     pub(crate) mutations: SmallVec<[Mutation; 2]>,
     pub(crate) chunk_errors: Vec<String>,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SnapshotRequest {
+    ReadText(&'static str),
+    VacantMoveTarget,
+}
 pub(crate) fn plan_hunk(
-    hunk: FileHunk,
+    hunk: FileHunk<BoundPath>,
     line_endings: LineEndingOptions,
-    snapshot: &mut impl FnMut(&Path, &str) -> anyhow::Result<FileState>,
+    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> anyhow::Result<FileState>,
 ) -> anyhow::Result<PlannedHunk> {
     match hunk {
-        FileHunk::Add { path, contents } => plan_add(path, contents, line_endings.create, snapshot),
-        FileHunk::Delete { path } => plan_delete(path, snapshot),
+        FileHunk::Add { path, contents } => {
+            plan_add(path.path, contents, line_endings.create, snapshot)
+        }
+        FileHunk::Delete { path } => plan_delete(path.path, snapshot),
         FileHunk::Update {
             path,
             move_path,
@@ -28,9 +36,12 @@ fn plan_add(
     path: PathBuf,
     contents: String,
     line_endings: CreateLineEndings,
-    snapshot: &mut impl FnMut(&Path, &str) -> anyhow::Result<FileState>,
+    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> anyhow::Result<FileState>,
 ) -> anyhow::Result<PlannedHunk> {
-    let observed = snapshot(&path, "Failed to inspect file before adding")?;
+    let observed = snapshot(
+        &path,
+        SnapshotRequest::ReadText("Failed to inspect file before adding"),
+    )?;
     let proposed_after = FileState::present(line_endings.render(contents));
     let (before, after) = if observed == proposed_after {
         (FileState::Missing, observed)
@@ -44,9 +55,12 @@ fn plan_add(
 }
 fn plan_delete(
     path: PathBuf,
-    snapshot: &mut impl FnMut(&Path, &str) -> anyhow::Result<FileState>,
+    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> anyhow::Result<FileState>,
 ) -> anyhow::Result<PlannedHunk> {
-    let before = snapshot(&path, "Failed to read file to delete")?;
+    let before = snapshot(
+        &path,
+        SnapshotRequest::ReadText("Failed to read file to delete"),
+    )?;
     if before == FileState::Missing {
         anyhow::bail!("Failed to delete file: file does not exist");
     }
@@ -60,21 +74,24 @@ fn plan_delete(
         chunk_errors: Vec::new(),
     })
 }
-pub(crate) fn hunk_context(hunk: &FileHunk) -> (OperationKind, PathBuf) {
-    let (path, move_path) = hunk.paths();
+pub(crate) fn hunk_context(hunk: &FileHunk<impl AsRef<Path>>) -> (OperationKind, PathBuf) {
+    let (source, move_path) = hunk.paths();
+    let path = source.as_ref();
     match *hunk {
         FileHunk::Add {
             path: _,
             contents: _,
-        } => (OperationKind::Add, path.clone()),
-        FileHunk::Delete { path: _ } => (OperationKind::Delete, path.clone()),
+        } => (OperationKind::Add, path.to_path_buf()),
+        FileHunk::Delete { path: _ } => (OperationKind::Delete, path.to_path_buf()),
         FileHunk::Update {
             path: _,
             move_path: _,
             chunks: _,
         } => match move_path {
-            Some(destination) if destination != path => (OperationKind::Move, destination.clone()),
-            _ => (OperationKind::Edit, path.clone()),
+            Some(destination) if destination.as_ref() != path => {
+                (OperationKind::Move, destination.as_ref().to_path_buf())
+            }
+            _ => (OperationKind::Edit, path.to_path_buf()),
         },
     }
 }

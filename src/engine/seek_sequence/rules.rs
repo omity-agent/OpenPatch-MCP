@@ -27,8 +27,12 @@ const RULES: &[Rule] = &[
 #[derive(Clone, Copy)]
 pub(super) struct RuleChain(&'static [Rule]);
 impl RuleChain {
-    pub(super) fn prefixes() -> impl Iterator<Item = Self> {
-        (0..=RULES.len()).map(|length| Self(RULES.split_at(length).0))
+    const LINE_CONTENT_RULE_COUNT: usize = 1;
+    pub(super) const RAW: Self = Self(&[]);
+    pub(super) const LINE_CONTENT: Self = Self(RULES.split_at(Self::LINE_CONTENT_RULE_COUNT).0);
+    pub(super) fn tolerant_prefixes() -> impl Iterator<Item = Self> {
+        (Self::LINE_CONTENT_RULE_COUNT + 1..=RULES.len())
+            .map(|length| Self(RULES.split_at(length).0))
     }
     pub(super) const fn complete() -> Self {
         Self(RULES)

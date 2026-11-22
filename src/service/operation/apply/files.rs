@@ -8,8 +8,22 @@ use std::{
 pub(crate) fn snapshot(path: &Path, action: &str) -> anyhow::Result<FileState> {
     match fs::read_to_string(path) {
         Ok(contents) => Ok(FileState::present(contents)),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(FileState::Missing),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            anyhow::ensure!(
+                is_missing(path)
+                    .map_err(|cause| PathContext::new(action, path).with_source(cause))?,
+                PathContext::new(action, path).with_source(error)
+            );
+            Ok(FileState::Missing)
+        }
         Err(error) => Err(PathContext::new(action, path).with_source(error).into()),
+    }
+}
+pub(super) fn is_missing(path: &Path) -> io::Result<bool> {
+    match path.symlink_metadata() {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(error) => Err(error),
     }
 }
 pub(crate) fn verify(transitions: &[Transition]) -> anyhow::Result<()> {
@@ -53,11 +67,7 @@ fn needs_write(transition: &Transition) -> anyhow::Result<bool> {
 }
 fn state_matches(path: &Path, expected: &FileState) -> anyhow::Result<bool> {
     let Some(expected_contents) = expected.contents() else {
-        return match fs::metadata(path) {
-            Ok(_) => Ok(false),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
-            Err(error) => Err(error.into()),
-        };
+        return is_missing(path).map_err(Into::into);
     };
     let file = match fs::File::open(path) {
         Ok(file) => file,

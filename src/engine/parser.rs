@@ -16,26 +16,26 @@ pub fn parse_patch(patch: &str) -> Result<Vec<FileHunk>, ParseFailure> {
     boundary::parse_patch_lines(patch)
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FileHunk {
+pub enum FileHunk<Target = PathBuf> {
     Add {
-        path: PathBuf,
+        path: Target,
         contents: String,
     },
     Delete {
-        path: PathBuf,
+        path: Target,
     },
     Update {
-        path: PathBuf,
-        move_path: Option<PathBuf>,
+        path: Target,
+        move_path: Option<Target>,
         chunks: Vec<UpdateChunk>,
     },
 }
-impl FileHunk {
+impl<Target> FileHunk<Target> {
     #[expect(
         clippy::pattern_type_mismatch,
         reason = "Borrow non-Copy paths without cloning the patch buffers"
     )]
-    pub(crate) const fn paths(&self) -> (&PathBuf, Option<&PathBuf>) {
+    pub(crate) const fn paths(&self) -> (&Target, Option<&Target>) {
         match self {
             Self::Add { path, contents: _ } | Self::Delete { path } => (path, None),
             Self::Update {

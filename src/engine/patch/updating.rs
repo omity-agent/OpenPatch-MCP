@@ -1,6 +1,7 @@
 use super::{
-    content::{DerivedText, derive_new_contents},
-    planning::PlannedHunk,
+    addressing::{BoundPath, verify_source_type},
+    content::{DerivedText, MatchMode, derive_new_contents},
+    planning::{PlannedHunk, SnapshotRequest},
 };
 use crate::{
     operation::model::{FileState, Mutation, OperationKind},
@@ -9,15 +10,29 @@ use crate::{
 };
 use anyhow::Context as _;
 use smallvec::SmallVec;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 pub(super) fn plan(
-    path: PathBuf,
-    move_path: Option<PathBuf>,
+    source: BoundPath,
+    destination: Option<BoundPath>,
     chunks: &[UpdateChunk],
     line_endings: EditLineEndings,
-    snapshot: &mut impl FnMut(&Path, &str) -> anyhow::Result<FileState>,
+    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> anyhow::Result<FileState>,
 ) -> anyhow::Result<PlannedHunk> {
-    let source_observed = snapshot(&path, "Failed to read file to update")?;
+    let mode = if source.relative || destination.as_ref().is_some_and(|target| target.relative) {
+        anyhow::ensure!(
+            !chunks.is_empty(),
+            "A move with a relative path requires expected old lines or an @@ context in the source update"
+        );
+        verify_source_type(&source.path)?;
+        MatchMode::Verified
+    } else {
+        MatchMode::Tolerant
+    };
+    let path = source.path;
+    let source_observed = snapshot(
+        &path,
+        SnapshotRequest::ReadText("Failed to read file to update"),
+    )?;
     let original = source_observed
         .contents()
         .context("Failed to read file to update: file does not exist")?;
@@ -29,7 +44,7 @@ pub(super) fn plan(
             1,
         )
     } else {
-        let derived = derive_new_contents(original, chunks, line_endings);
+        let derived = derive_new_contents(original, chunks, line_endings, mode);
         (
             state_from_derived(
                 derived.before_contents,
@@ -43,8 +58,13 @@ pub(super) fn plan(
     };
     let mut mutations = SmallVec::new();
     if applied_chunks != 0 {
-        if let Some(destination) = move_path.filter(|destination| destination != &path) {
-            let destination_before = snapshot(&destination, "Failed to inspect move destination")?;
+        if let Some(target) = destination.filter(|target| target.relative || target.path != path) {
+            let request = if target.relative {
+                SnapshotRequest::VacantMoveTarget
+            } else {
+                SnapshotRequest::ReadText("Failed to inspect move destination")
+            };
+            let destination_before = snapshot(&target.path, request)?;
             if source_before != source_after || source_observed != source_after {
                 mutations.push(Mutation::single(
                     OperationKind::Edit,
@@ -55,7 +75,7 @@ pub(super) fn plan(
             }
             mutations.push(Mutation::moved(
                 path,
-                destination,
+                target.path,
                 source_after,
                 destination_before,
             ));

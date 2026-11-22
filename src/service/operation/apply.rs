@@ -32,11 +32,15 @@ pub(super) fn execute_replacement(
     new_string: &str,
 ) -> OperationOutput {
     let display_path = std::path::PathBuf::from(path);
-    let expanded_path = match expanded_absolute_path(path) {
+    let expanded_path = match crate::path_expansion::expand_path(path) {
         Ok(expanded) => expanded,
         Err(error) => {
             let mut output = OperationOutput::default();
-            output.push_failure(Failure::file(OperationKind::Edit, display_path, error));
+            output.push_failure(Failure::file(
+                OperationKind::Edit,
+                display_path,
+                error.to_string(),
+            ));
             return output;
         }
     };
@@ -57,14 +61,6 @@ pub(super) fn execute_replacement(
             }],
         }],
     )
-}
-fn expanded_absolute_path(path: &str) -> anyhow::Result<std::path::PathBuf> {
-    let expanded_path = crate::path_expansion::expand_path(path)?;
-    anyhow::ensure!(
-        expanded_path.is_absolute(),
-        "path must be absolute after expansion"
-    );
-    Ok(expanded_path)
 }
 fn replacement_lines(value: &str) -> (ChunkLines, ChunkEndings) {
     crate::text::lines(value)
