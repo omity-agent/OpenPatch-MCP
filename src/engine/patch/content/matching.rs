@@ -1,5 +1,8 @@
 use super::{diagnostic::match_failure_reason, replacements::Replacement};
-use crate::{parser::UpdateChunk, seek_sequence::LineSearchIndex};
+use crate::{
+    parser::UpdateChunk,
+    seek_sequence::{LineSearchIndex, SequenceMatch},
+};
 pub(super) struct ChunkPlan<'chunk> {
     pub(super) forward: Option<Replacement<'chunk>>,
     pub(super) reverse: Option<Replacement<'chunk>>,
@@ -30,23 +33,25 @@ pub(super) fn plan_chunk<'chunk>(
     let old_pattern = crate::parser::search_lines(old_lines, &chunk.old_endings);
     let new_pattern = crate::parser::search_lines(new_lines, &chunk.new_endings);
     if let Some(sequence_match) =
-        search_index.seek_exact(&old_pattern, search_start, chunk.is_end_of_file)
+        search_index.seek_exact_content(&old_pattern, search_start, chunk.is_end_of_file)?
     {
         return Ok(forward_plan(sequence_match, old_lines, new_lines, chunk));
     }
     if !new_lines.is_empty()
         && let Some(sequence_match) =
-            search_index.seek_exact(&new_pattern, search_start, chunk.is_end_of_file)
+            search_index.seek_exact_content(&new_pattern, search_start, chunk.is_end_of_file)?
     {
         return Ok(reverse_plan(sequence_match, old_lines, new_lines, chunk));
     }
     let (fallback_old, fallback_new) = without_logical_trailing_empty(old_lines, new_lines);
-    let fallback_old_pattern = &old_pattern[..fallback_old.len()];
-    let fallback_new_pattern = &new_pattern[..fallback_new.len()];
+    let fallback_old_pattern = old_pattern.get(..fallback_old.len()).unwrap();
+    let fallback_new_pattern = new_pattern.get(..fallback_new.len()).unwrap();
     if fallback_old.len() != old_lines.len() {
-        if let Some(sequence_match) =
-            search_index.seek_exact(fallback_old_pattern, search_start, chunk.is_end_of_file)
-        {
+        if let Some(sequence_match) = search_index.seek_exact_content(
+            fallback_old_pattern,
+            search_start,
+            chunk.is_end_of_file,
+        )? {
             return Ok(forward_plan(
                 sequence_match,
                 fallback_old,
@@ -55,8 +60,11 @@ pub(super) fn plan_chunk<'chunk>(
             ));
         }
         if !fallback_new.is_empty()
-            && let Some(sequence_match) =
-                search_index.seek_exact(fallback_new_pattern, search_start, chunk.is_end_of_file)
+            && let Some(sequence_match) = search_index.seek_exact_content(
+                fallback_new_pattern,
+                search_start,
+                chunk.is_end_of_file,
+            )?
         {
             return Ok(reverse_plan(
                 sequence_match,
@@ -67,13 +75,13 @@ pub(super) fn plan_chunk<'chunk>(
         }
     }
     if let Some(sequence_match) =
-        search_index.seek(&old_pattern, search_start, chunk.is_end_of_file)
+        search_index.seek_tolerant(&old_pattern, search_start, chunk.is_end_of_file)?
     {
         return Ok(forward_plan(sequence_match, old_lines, new_lines, chunk));
     }
     if fallback_old.len() != old_lines.len()
         && let Some(sequence_match) =
-            search_index.seek(fallback_old_pattern, search_start, chunk.is_end_of_file)
+            search_index.seek_tolerant(fallback_old_pattern, search_start, chunk.is_end_of_file)?
     {
         return Ok(forward_plan(
             sequence_match,
@@ -91,8 +99,7 @@ pub(super) fn plan_chunk<'chunk>(
         return Ok(ChunkPlan {
             forward: None,
             reverse: Some(Replacement::new(
-                insertion_index,
-                0,
+                SequenceMatch::contiguous(insertion_index, insertion_index),
                 &[],
                 fallback_old,
                 &chunk.old_endings,
@@ -108,25 +115,24 @@ pub(super) fn plan_chunk<'chunk>(
     ));
 }
 pub(super) fn forward_plan<'chunk>(
-    sequence_match: crate::seek_sequence::SequenceMatch,
+    sequence_match: SequenceMatch,
     old_lines: &'chunk [String],
     new_lines: &'chunk [String],
     chunk: &'chunk UpdateChunk,
 ) -> ChunkPlan<'chunk> {
     ChunkPlan {
         forward: Some(Replacement::new(
-            sequence_match.start,
-            sequence_match.length,
+            sequence_match,
             old_lines,
             new_lines,
             &chunk.new_endings,
         )),
         reverse: None,
-        next_line_index: sequence_match.start + sequence_match.length,
+        next_line_index: sequence_match.end,
     }
 }
 fn reverse_plan<'chunk>(
-    sequence_match: crate::seek_sequence::SequenceMatch,
+    sequence_match: SequenceMatch,
     old_lines: &'chunk [String],
     new_lines: &'chunk [String],
     chunk: &'chunk UpdateChunk,
@@ -134,13 +140,12 @@ fn reverse_plan<'chunk>(
     ChunkPlan {
         forward: None,
         reverse: Some(Replacement::new(
-            sequence_match.start,
-            sequence_match.length,
+            sequence_match,
             new_lines,
             old_lines,
             &chunk.old_endings,
         )),
-        next_line_index: sequence_match.start + sequence_match.length,
+        next_line_index: sequence_match.end,
     }
 }
 fn seek_context(
@@ -150,8 +155,8 @@ fn seek_context(
     line_index: usize,
 ) -> anyhow::Result<usize> {
     let pattern = core::slice::from_ref(context);
-    if let Some(sequence_match) = search_index.seek(pattern, line_index, false) {
-        return Ok(sequence_match.start + sequence_match.length);
+    if let Some(sequence_match) = search_index.seek(pattern, line_index, false)? {
+        return Ok(sequence_match.end);
     }
     anyhow::bail!(match_failure_reason(
         "Failed to find context",

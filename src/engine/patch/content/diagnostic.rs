@@ -8,11 +8,8 @@ pub(super) fn match_failure_reason(
     let Some(closest) = search_index.closest(pattern) else {
         return message.to_owned();
     };
-    let Some(end) = closest.start.checked_add(closest.length) else {
-        panic!("closest match range must be valid");
-    };
     let context_start = closest.start.saturating_sub(1);
-    let context_end = end + usize::from(end < original_lines.len());
+    let context_end = closest.end + usize::from(closest.end < original_lines.len());
     let Some(lines) = original_lines.get(context_start..context_end) else {
         panic!("closest match range must reference original lines");
     };

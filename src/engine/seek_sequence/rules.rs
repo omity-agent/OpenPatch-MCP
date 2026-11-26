@@ -37,6 +37,14 @@ impl RuleChain {
     pub(super) const fn complete() -> Self {
         Self(RULES)
     }
+    pub(super) const fn is_raw(self) -> bool {
+        self.0.is_empty()
+    }
+    pub(super) fn skips_empty_lines(self) -> bool {
+        self.0
+            .iter()
+            .any(|rule| matches!(*rule, Rule::IgnoreEmptyLines))
+    }
     pub(super) fn key(self, source: &str) -> Option<Cow<'_, str>> {
         let mut key = Cow::Borrowed(source);
         let mut trim = false;

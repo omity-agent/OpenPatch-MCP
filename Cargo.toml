@@ -118,6 +118,7 @@ lz4_flex = { version = "*", default-features = false, features = [
 memchr = "*"
 radix_fmt = "*"
 rand = "*"
+rapidfuzz = { git = "https://github.com/rapidfuzz/rapidfuzz-rs" }
 rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", features = [
     "client",
     "server",

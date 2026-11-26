@@ -33,11 +33,7 @@ impl NormalizedCorpus {
         let last_index = start.checked_add(last_offset)?;
         let first_line = self.line(first_index)?;
         let last_line = self.line(last_index)?;
-        let length = last_line.checked_sub(first_line)?.checked_add(1)?;
-        Some(SequenceMatch {
-            start: first_line,
-            length,
-        })
+        Some(SequenceMatch::contiguous(first_line, last_line + 1))
     }
     fn line(&self, character_index: usize) -> Option<usize> {
         let following = self

@@ -1,6 +1,7 @@
-use core::cell::OnceCell;
+use core::{cell::OnceCell, ops::Range};
 mod index;
 mod nearest;
+mod ranking;
 mod rules;
 use index::SequenceIndex;
 use rules::RuleChain;
@@ -15,16 +16,41 @@ struct RuleIndex<'text> {
     chain: RuleChain,
     cache: OnceCell<SequenceIndex<'text>>,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 pub(crate) struct SequenceMatch {
     pub(crate) start: usize,
-    pub(crate) length: usize,
+    pub(crate) end: usize,
+    chain: RuleChain,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum UniqueMatchError {
-    Missing,
-    Ambiguous,
+impl SequenceMatch {
+    pub(crate) const fn contiguous(start: usize, end: usize) -> Self {
+        Self::new(start, end, RuleChain::RAW)
+    }
+    const fn new(start: usize, end: usize, chain: RuleChain) -> Self {
+        Self { start, end, chain }
+    }
+    pub(crate) const fn range(self) -> Range<usize> {
+        self.start..self.end
+    }
+    #[expect(
+        clippy::indexing_slicing,
+        reason = "Match bounds come from the same source and keep window extraction constant-time"
+    )]
+    pub(crate) fn slice<Item>(self, source: &[Item]) -> &[Item] {
+        &source[self.range()]
+    }
+    pub(crate) fn line_filter(self) -> impl Fn(&str) -> bool {
+        let skips_empty = self.chain.skips_empty_lines();
+        move |line| !skips_empty || self.chain.key(line).is_some()
+    }
 }
+#[derive(Debug, thiserror::Error)]
+#[error("Found multiple equally close matches at lines {first} and {second}; add context")]
+pub(crate) struct MatchTie {
+    first: usize,
+    second: usize,
+}
+type MatchResult = Result<Option<SequenceMatch>, MatchTie>;
 impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
     #[must_use]
     pub(crate) fn new(lines: &'slice [&'text str]) -> Self {
@@ -36,49 +62,50 @@ impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
             nearest: OnceCell::new(),
         }
     }
-    #[must_use]
-    pub(crate) fn seek(
-        &self,
-        pattern: &[String],
-        start: usize,
-        eof: bool,
-    ) -> Option<SequenceMatch> {
-        self.seek_exact(pattern, start, eof).or_else(|| {
-            self.tolerant
-                .iter()
-                .find_map(|index| index.find(self.lines, pattern, start, eof))
-        })
+    pub(crate) fn seek(&self, pattern: &[String], start: usize, eof: bool) -> MatchResult {
+        self.find_in(
+            [&self.raw, &self.line_content]
+                .into_iter()
+                .chain(&self.tolerant),
+            pattern,
+            start,
+            eof,
+        )
     }
-    #[must_use]
-    pub(crate) fn seek_exact(
-        &self,
-        pattern: &[String],
-        start: usize,
-        eof: bool,
-    ) -> Option<SequenceMatch> {
-        self.raw
-            .find(self.lines, pattern, start, eof)
-            .or_else(|| self.line_content.find(self.lines, pattern, start, eof))
+    pub(crate) fn seek_exact(&self, pattern: &[String], start: usize, eof: bool) -> MatchResult {
+        self.find_in([&self.raw], pattern, start, eof)
     }
-    pub(crate) fn seek_unique(
+    pub(crate) fn seek_exact_content(
         &self,
         pattern: &[String],
         start: usize,
         eof: bool,
-    ) -> Result<SequenceMatch, UniqueMatchError> {
-        let found = self
-            .line_content
-            .find(self.lines, pattern, start, eof)
-            .ok_or(UniqueMatchError::Missing)?;
-        if !eof
-            && self
-                .line_content
-                .find(self.lines, pattern, found.start + 1, false)
-                .is_some()
-        {
-            return Err(UniqueMatchError::Ambiguous);
+    ) -> MatchResult {
+        self.find_in([&self.raw, &self.line_content], pattern, start, eof)
+    }
+    pub(crate) fn seek_tolerant(&self, pattern: &[String], start: usize, eof: bool) -> MatchResult {
+        self.find_in(&self.tolerant, pattern, start, eof)
+    }
+    fn find_in<'index>(
+        &'index self,
+        indexes: impl IntoIterator<Item = &'index RuleIndex<'text>>,
+        pattern: &[String],
+        start: usize,
+        eof: bool,
+    ) -> MatchResult {
+        if pattern.is_empty() {
+            return Ok(Some(SequenceMatch::contiguous(start, start)));
         }
-        Ok(found)
+        for index in indexes {
+            let found = index
+                .cache
+                .get_or_init(|| SequenceIndex::new(self.lines, index.chain))
+                .find(self.lines, pattern, start, eof)?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
     }
     #[must_use]
     pub(crate) fn closest(&self, pattern: &[String]) -> Option<SequenceMatch> {
@@ -87,25 +114,11 @@ impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
             .find(pattern)
     }
 }
-impl<'text> RuleIndex<'text> {
+impl RuleIndex<'_> {
     const fn new(chain: RuleChain) -> Self {
         Self {
             chain,
             cache: OnceCell::new(),
         }
-    }
-    fn find(
-        &self,
-        lines: &[&'text str],
-        pattern: &[String],
-        start: usize,
-        eof: bool,
-    ) -> Option<SequenceMatch> {
-        if pattern.is_empty() {
-            return Some(SequenceMatch { start, length: 0 });
-        }
-        self.cache
-            .get_or_init(|| SequenceIndex::new(lines, self.chain))
-            .find(pattern, start, eof)
     }
 }

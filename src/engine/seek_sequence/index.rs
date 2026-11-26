@@ -1,4 +1,4 @@
-use super::{SequenceMatch, rules::RuleChain};
+use super::{MatchResult, SequenceMatch, ranking, rules::RuleChain};
 use alloc::borrow::Cow;
 use indexmap::IndexMap;
 use rustc_hash::FxBuildHasher;
@@ -28,16 +28,16 @@ impl<'text> SequenceIndex<'text> {
     }
     pub(super) fn find(
         &self,
+        lines: &[&str],
         pattern: &[String],
         start: usize,
         eof: bool,
-    ) -> Option<SequenceMatch> {
-        if pattern.is_empty() {
-            return Some(SequenceMatch { start, length: 0 });
-        }
-        let pattern_keys = self.pattern_keys(pattern)?;
+    ) -> MatchResult {
+        let Some(pattern_keys) = self.pattern_keys(pattern) else {
+            return Ok(None);
+        };
         if pattern_keys.is_empty() || pattern_keys.len() > self.entries.len() {
-            return None;
+            return Ok(None);
         }
         let last_entry_start = self.entries.len() - pattern_keys.len();
         if self
@@ -45,12 +45,15 @@ impl<'text> SequenceIndex<'text> {
             .get(last_entry_start)
             .is_none_or(|entry| start > entry.line_index)
         {
-            return None;
+            return Ok(None);
         }
         if eof {
-            return self.window_matches(last_entry_start, &pattern_keys);
+            return Ok(self.window_matches(last_entry_start, &pattern_keys));
         }
-        self.find_from_anchor(&pattern_keys, start, last_entry_start)
+        let Some(candidates) = self.anchor_matches(&pattern_keys, start, last_entry_start) else {
+            return Ok(None);
+        };
+        ranking::select(candidates, pattern, lines, self.chain.is_raw())
     }
     fn push_line(&mut self, index: usize, line: &'text str) {
         let Some(key) = self.chain.key(line) else {
@@ -75,12 +78,12 @@ impl<'text> SequenceIndex<'text> {
         }
         Some(pattern_keys)
     }
-    fn find_from_anchor(
+    fn anchor_matches(
         &self,
         pattern_keys: &[usize],
         start: usize,
         last_entry_start: usize,
-    ) -> Option<SequenceMatch> {
+    ) -> Option<impl Iterator<Item = SequenceMatch>> {
         let anchor_offset = self.rarest_pattern_offset(pattern_keys)?;
         let anchor_key = *pattern_keys.get(anchor_offset)?;
         let (_, anchor_postings) = self.postings.get_index(anchor_key)?;
@@ -90,17 +93,15 @@ impl<'text> SequenceIndex<'text> {
             .checked_add(anchor_offset)?;
         let upper = last_entry_start + anchor_offset;
         let first = anchor_postings.partition_point(|index| *index < lower);
-        for anchor_entry_index in anchor_postings
-            .iter()
-            .skip(first)
-            .take_while(|index| **index <= upper)
-        {
-            let candidate_entry_start = *anchor_entry_index - anchor_offset;
-            if let found @ Some(_) = self.window_matches(candidate_entry_start, pattern_keys) {
-                return found;
-            }
-        }
-        None
+        Some(
+            anchor_postings
+                .iter()
+                .skip(first)
+                .take_while(move |index| **index <= upper)
+                .filter_map(move |&entry_index| {
+                    self.window_matches(entry_index - anchor_offset, pattern_keys)
+                }),
+        )
     }
     fn rarest_pattern_offset(&self, pattern_keys: &[usize]) -> Option<usize> {
         let mut rarest = None;
@@ -125,9 +126,10 @@ impl<'text> SequenceIndex<'text> {
         }
         let first = window.first()?;
         let last = window.last()?;
-        Some(SequenceMatch {
-            start: first.line_index,
-            length: last.line_index.checked_sub(first.line_index)? + 1,
-        })
+        Some(SequenceMatch::new(
+            first.line_index,
+            last.line_index + 1,
+            self.chain,
+        ))
     }
 }

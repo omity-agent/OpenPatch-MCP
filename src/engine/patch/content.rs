@@ -8,7 +8,6 @@ use smallvec::SmallVec;
 mod diagnostic;
 mod insertion;
 mod matching;
-mod origins;
 mod replacements;
 mod verified;
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -42,14 +41,12 @@ pub(super) fn derive_new_contents(
         &original_lines,
         &plan.reverse_replacements,
         EditLineEndings::Preserve,
-        &search_index,
     );
     let contents = render_contents(
         original_contents,
         &original_lines,
         &plan.forward_replacements,
         policy,
-        &search_index,
     );
     DerivedContents {
         before_contents,
@@ -82,7 +79,7 @@ fn compute_replacements<'chunk>(
                 matching::plan_chunk(original_lines, search_index, chunk, remaining, line_index)
             }
             MatchMode::Verified => {
-                verified::plan_chunk(original_lines, search_index, chunk, remaining, line_index)
+                verified::plan_chunk(original_lines, search_index, chunk, line_index)
             }
         };
         match plan {
@@ -120,7 +117,6 @@ fn render_contents(
     lines: &[TextLine<'_>],
     replacements: &[Replacement<'_>],
     policy: EditLineEndings,
-    search_index: &seek_sequence::LineSearchIndex<'_, '_>,
 ) -> DerivedText {
     if replacements.is_empty() {
         return DerivedText::Original;
@@ -130,6 +126,5 @@ fn render_contents(
         lines,
         replacements,
         policy,
-        search_index,
     ))
 }

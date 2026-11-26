@@ -31,8 +31,8 @@ fn exact_validation_only_publishes_unchanged_files() {
         }
     }
 }
-const SOURCE_BEFORE: &str = "anchor\nold\nrepeat\r\nrepeat\n";
-const DESTINATION_AFTER: &str = "anchor\nold\nrepeat\r\nlast\n";
+const SOURCE_BEFORE: &str = "anchor\nold\nrepeat\r\nrepeat\r\nrepeat\n";
+const DESTINATION_AFTER: &str = "anchor\nold\nrepeat\r\nrepeat\r\nlast\n";
 #[test]
 fn relative_patches_verify_the_source_in_the_process_directory() {
     const WORKER: &str = "OPENPATCH_TEST_PATH_VERIFICATION";
@@ -86,11 +86,13 @@ fn exercise_relative_patches() {
     reject("*** Add File: new.txt\n+new", "requires an absolute path");
     reject("*** Delete File: source.txt", "requires an absolute path");
     for (update, reason) in [
-        ("@@\n-repeat\n+new", "multiple exact matches"),
-        ("@@ repeat\n+new", "multiple exact matches"),
+        ("@@\r\n-repeat\r\n+new", "equally close matches"),
+        ("@@ repeat\r\n+new", "equally close matches"),
         ("@@\n-absent\n+old", "exact match"),
         ("@@\n-absent", "exact match"),
         ("@@\n- old\n+new", "exact match"),
+        ("@@\r\n-old\r\n+new", "exact match"),
+        ("@@ anchor\r\n+new", "exact match"),
         ("@@\n-old\n+new\n@@\n-absent\n+new", "exact match"),
         ("@@\n+new", "requires non-blank old lines"),
         ("*** Move to: new.txt", "requires expected old lines"),
@@ -111,15 +113,18 @@ fn exercise_relative_patches() {
     );
     assert_contents(source, Some(SOURCE_BEFORE));
     assert_contents(&occupied, Some("kept\n"));
-    let replaced = service.replace("./source.txt", "old", "changed");
+    let without_ending = service.replace("./source.txt", "repeat", "last");
+    assert!(!without_ending.succeeded(), "{}", without_ending.render());
+    assert_contents(source, Some(SOURCE_BEFORE));
+    let replaced = service.replace("./source.txt", "repeat\n", "last");
     assert!(replaced.succeeded(), "{}", replaced.render());
-    assert_contents(source, Some("anchor\nchanged\nrepeat\r\nrepeat\n"));
+    assert_contents(source, Some(DESTINATION_AFTER));
     undo(&service, &id_from(&replaced.render()));
-    let inserted = apply(
-        &service,
-        "*** Update File: source.txt\n@@ anchor\n+appended",
+    let inserted = apply(&service, "*** Update File: source.txt\n@@ anchor\n+repeat");
+    assert_contents(
+        source,
+        Some("anchor\nrepeat\nold\nrepeat\r\nrepeat\r\nrepeat\n"),
     );
-    assert_contents(source, Some(&format!("{SOURCE_BEFORE}appended\n")));
     undo(&service, &id_from(&inserted));
     let moved = apply(
         &service,

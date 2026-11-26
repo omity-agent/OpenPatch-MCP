@@ -4,13 +4,12 @@ use super::{
 };
 use crate::{
     parser::UpdateChunk,
-    seek_sequence::{LineSearchIndex, SequenceMatch, UniqueMatchError},
+    seek_sequence::{LineSearchIndex, SequenceMatch},
 };
 pub(super) fn plan_chunk<'chunk>(
     original_lines: &[&str],
     search_index: &LineSearchIndex<'_, '_>,
     chunk: &'chunk UpdateChunk,
-    remaining: &'chunk [UpdateChunk],
     line_index: usize,
 ) -> anyhow::Result<ChunkPlan<'chunk>> {
     let context = chunk.change_context.as_ref();
@@ -28,23 +27,15 @@ pub(super) fn plan_chunk<'chunk>(
             false,
             "@@ context",
         )?;
-        found.start + found.length
+        found.end
     } else {
         line_index
     };
-    if chunk.old_lines.is_empty() {
-        let plan =
-            super::insertion::plan(original_lines, search_index, chunk, remaining, search_start)?;
-        anyhow::ensure!(
-            plan.reverse.is_none(),
-            "Relative patch cannot verify an insertion that is already present"
-        );
-        return Ok(plan);
-    }
+    let old_pattern = crate::parser::search_lines(&chunk.old_lines, &chunk.old_endings);
     let found = require_match(
         original_lines,
         search_index,
-        &chunk.old_lines,
+        &old_pattern,
         search_start,
         chunk.is_end_of_file,
         "expected old lines",
@@ -64,16 +55,15 @@ fn require_match(
     eof: bool,
     subject: &str,
 ) -> anyhow::Result<SequenceMatch> {
-    match search_index.seek_unique(pattern, start, eof) {
-        Ok(found) => Ok(found),
-        Err(UniqueMatchError::Missing) => anyhow::bail!(match_failure_reason(
-            &format!("Relative patch could not find an exact match for {subject}"),
-            original_lines,
-            search_index,
-            pattern,
-        )),
-        Err(UniqueMatchError::Ambiguous) => {
-            anyhow::bail!("Relative patch found multiple exact matches for {subject}; add context")
-        }
+    if let Some(found) = search_index.seek_exact(pattern, start, eof)? {
+        return Ok(found);
     }
+    anyhow::bail!(match_failure_reason(
+        &format!(
+            "Relative patch could not find an exact match for {subject}; line endings must also match"
+        ),
+        original_lines,
+        search_index,
+        pattern,
+    ))
 }

@@ -71,8 +71,10 @@ fn rules_do_not_introduce_unrelated_equivalences() {
     }
 }
 #[test]
-fn lower_risk_matches_win_over_earlier_higher_risk_matches() {
+fn matching_prefers_lower_risk_layers_then_shorter_distances() {
     for (original, pattern, expected) in [
+        ("  x\n  x\n\u{3000}x\n", "x\n", "  x\n  x\nchanged\n"),
+        ("a\n\n\nb\na\n\nb\n", "a\nb\n", "a\n\n\nb\nchanged\n"),
         (" target\ntarget\n", "target", " target\nchanged\n"),
         (
             "t\u{200B}arget\n target \n",
@@ -101,6 +103,28 @@ fn lower_risk_matches_win_over_earlier_higher_risk_matches() {
         let applied = service.replace(&path.display().to_string(), pattern, "changed");
         assert!(applied.succeeded(), "{}", applied.render());
         assert_contents(&path, Some(expected));
+    }
+}
+#[test]
+fn tied_best_matches_do_not_select_a_location() {
+    for (original, chunk, lines) in [
+        ("x\nx\nalready\n", "@@\n-x\n+already", "1 and 2"),
+        ("    x\n x\n\tx\n", "@@\n-x\n+new", "2 and 3"),
+        ("again\nagain\n", "@@\n-missing\n+again", "1 and 2"),
+        ("anchor\nanchor\nold\n", "@@ anchor\n-old\n+new", "1 and 2"),
+    ] {
+        let (_directory, service, path) = target(original);
+        let applied = service.apply(&format!(
+            "*** Begin Patch\n*** Update File: {}\n{chunk}\n*** End Patch",
+            path.display()
+        ));
+        let rendered = applied.render();
+        assert!(
+            !applied.succeeded()
+                && rendered.contains(&format!("equally close matches at lines {lines}")),
+            "{rendered}"
+        );
+        assert_contents(&path, Some(original));
     }
 }
 #[test]
