@@ -13,7 +13,7 @@ fn chunk_failures_are_edits_and_do_not_move_the_file() {
         let failed = service . apply (& format ! ("*** Begin Patch\n*** Update File: {}\n*** Move to: {}\n@@\n-absent\n+replacement\n*** End Patch" , source . display () , destination . display ())) ;
         assert!(!failed.succeeded());
         assert_eq!(ids_from(&failed.render()), Vec::<String>::new());
-        let structured = failed.structured();
+        let structured = failed.structured().unwrap();
         let (kind, path) = if contents.is_some() {
             ("EDIT", &source)
         } else {

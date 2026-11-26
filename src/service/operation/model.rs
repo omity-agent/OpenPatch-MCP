@@ -1,6 +1,7 @@
+use super::{OperationError, OperationResult};
 use alloc::sync::Arc;
-use anyhow::Context as _;
 use core::fmt;
+use error_stack::{Report, ResultExt as _};
 use rmcp::schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use smallvec::{SmallVec, smallvec};
@@ -39,30 +40,40 @@ impl OperationId {
     pub(super) fn random() -> Self {
         Self(rand::random_range(0..Self::LIMIT))
     }
-    pub(crate) fn parse(input: &str) -> anyhow::Result<Self> {
-        const INVALID_ID: &str =
-            "invalid operation ID: expected oppc- followed by 8 lowercase Base36 digits";
-        let suffix = input.strip_prefix("oppc-").context(INVALID_ID)?;
-        anyhow::ensure!(
-            suffix.len() == 8
-                && suffix
-                    .bytes()
-                    .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase()),
-            INVALID_ID
-        );
-        Ok(Self(i64::from_str_radix(suffix, 36).context(INVALID_ID)?))
+    pub(crate) fn parse(input: &str) -> OperationResult<Self> {
+        let suffix = input
+            .strip_prefix("oppc-")
+            .filter(|suffix| {
+                suffix.len() == 8
+                    && suffix
+                        .bytes()
+                        .all(|byte| byte.is_ascii_digit() || byte.is_ascii_lowercase())
+            })
+            .ok_or_else(|| Report::new(OperationError::InvalidId))?;
+        Ok(Self(
+            i64::from_str_radix(suffix, 36).change_context(OperationError::InvalidId)?,
+        ))
     }
-    pub(super) fn from_stored(value: i64) -> anyhow::Result<Self> {
-        anyhow::ensure!(
-            (0..Self::LIMIT).contains(&value),
-            "invalid operation ID in operation history: {value}"
-        );
-        Ok(Self(value))
+    pub(super) fn from_stored(value: i64) -> Result<Self, Report<StoredIdError>> {
+        if (0..Self::LIMIT).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(StoredIdError(value).into())
+        }
     }
     pub(super) const fn value(self) -> i64 {
         self.0
     }
+    pub(super) fn list(ids: &[Self]) -> String {
+        ids.iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
+#[derive(Debug, thiserror::Error)]
+#[error("invalid operation ID in operation history: {0}")]
+pub(super) struct StoredIdError(i64);
 impl fmt::Display for OperationId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let digits = radix_fmt::radix_36(self.0).to_string();
@@ -154,11 +165,8 @@ impl Mutation {
             ],
         }
     }
-    pub(super) fn change(&self, role: PathRole) -> anyhow::Result<&PathChange> {
-        self.changes
-            .iter()
-            .find(|change| change.role == role)
-            .ok_or_else(|| anyhow::anyhow!("operation history is missing a {role:?} path"))
+    pub(super) fn change(&self, role: PathRole) -> Result<&PathChange, Report<MissingPathRole>> {
+        find_change(&self.changes, role)
     }
 }
 #[derive(Debug, Clone)]
@@ -166,10 +174,20 @@ pub(super) struct StoredOperation {
     pub(super) changes: PathChanges,
 }
 impl StoredOperation {
-    pub(super) fn change(&self, role: PathRole) -> anyhow::Result<&PathChange> {
-        self.changes
-            .iter()
-            .find(|change| change.role == role)
-            .ok_or_else(|| anyhow::anyhow!("operation history is missing a {role:?} path"))
+    pub(super) fn change(&self, role: PathRole) -> Result<&PathChange, Report<MissingPathRole>> {
+        find_change(&self.changes, role)
     }
+}
+#[derive(Debug, thiserror::Error)]
+#[error("operation is missing a {0:?} path")]
+pub(super) struct MissingPathRole(PathRole);
+#[track_caller]
+fn find_change(
+    changes: &[PathChange],
+    role: PathRole,
+) -> Result<&PathChange, Report<MissingPathRole>> {
+    changes
+        .iter()
+        .find(|change| change.role == role)
+        .ok_or_else(|| Report::new(MissingPathRole(role)))
 }

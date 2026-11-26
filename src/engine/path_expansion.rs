@@ -1,5 +1,6 @@
 mod home;
 mod windows;
+use error_stack::{Report, ResultExt as _};
 use home::{needs_tilde_expansion, tilde_input};
 use std::{
     ffi::OsString,
@@ -23,6 +24,17 @@ pub(crate) enum PathExpansionError {
     #[error("environment variable '{name}' is not valid Unicode in path '{}'", file_label(.path))]
     NonUnicodeVariable { name: String, path: String },
 }
+impl PathExpansionError {
+    pub(crate) const fn is_environment_failure(&self) -> bool {
+        matches!(
+            *self,
+            Self::MissingHome { path: _ }
+                | Self::NonUnicodeHome { path: _ }
+                | Self::NonUnicodeVariable { name: _, path: _ }
+                | Self::InvalidBoundary { path: _ }
+        )
+    }
+}
 fn file_label(path: &str) -> alloc::borrow::Cow<'_, str> {
     Path::new(path)
         .file_name()
@@ -34,10 +46,11 @@ pub(super) enum VariableValue {
     Missing,
     NonUnicode,
 }
-pub(crate) fn expand_path(path: &str) -> Result<PathBuf, PathExpansionError> {
+pub(crate) fn expand_path(path: &str) -> Result<PathBuf, Report<PathExpansionError>> {
     let expanded = expand_with(path, process_env, || {
         directories::BaseDirs::new().map(|directories| directories.home_dir().to_path_buf())
-    })?;
+    })
+    .attach_with(|| format!("unexpanded path: {path:?}"))?;
     Ok(PathBuf::from(expanded))
 }
 fn expand_with<EnvLookup, HomeLookup>(

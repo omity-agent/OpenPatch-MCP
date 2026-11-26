@@ -1,23 +1,24 @@
 use super::{
-    diagnostic::match_failure_reason,
+    diagnostic::{ChunkError, ChunkResult, unmatched},
     matching::{ChunkPlan, forward_plan},
 };
 use crate::{
     parser::UpdateChunk,
     seek_sequence::{LineSearchIndex, SequenceMatch},
 };
+use error_stack::ResultExt as _;
 pub(super) fn plan_chunk<'chunk>(
     original_lines: &[&str],
     search_index: &LineSearchIndex<'_, '_>,
     chunk: &'chunk UpdateChunk,
     line_index: usize,
-) -> anyhow::Result<ChunkPlan<'chunk>> {
+) -> ChunkResult<ChunkPlan<'chunk>> {
     let context = chunk.change_context.as_ref();
-    anyhow::ensure!(
-        context.is_some_and(|line| !line.trim().is_empty())
-            || chunk.old_lines.iter().any(|line| !line.trim().is_empty()),
-        "Relative patch requires non-blank old lines or an @@ context to verify the source"
-    );
+    if context.is_none_or(|line| line.trim().is_empty())
+        && chunk.old_lines.iter().all(|line| line.trim().is_empty())
+    {
+        return Err(ChunkError::Unverifiable.into());
+    }
     let search_start = if let Some(line) = context {
         let found = require_match(
             original_lines,
@@ -53,17 +54,14 @@ fn require_match(
     pattern: &[String],
     start: usize,
     eof: bool,
-    subject: &str,
-) -> anyhow::Result<SequenceMatch> {
-    if let Some(found) = search_index.seek_exact(pattern, start, eof)? {
+    subject: &'static str,
+) -> ChunkResult<SequenceMatch> {
+    let context = ChunkError::Exact(subject);
+    if let Some(found) = search_index
+        .seek_exact(pattern, start, eof)
+        .change_context(context)?
+    {
         return Ok(found);
     }
-    anyhow::bail!(match_failure_reason(
-        &format!(
-            "Relative patch could not find an exact match for {subject}; line endings must also match"
-        ),
-        original_lines,
-        search_index,
-        pattern,
-    ))
+    Err(unmatched(context, original_lines, search_index, pattern))
 }

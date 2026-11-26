@@ -1,36 +1,39 @@
 use super::{
     CHANGE_CONTEXT_MARKER, ChunkEndings, ChunkLines, EMPTY_CHANGE_CONTEXT_MARKER, EOF_MARKER,
-    EndingSource, ParseFailure, UpdateChunk, hunks::is_file_marker,
+    EndingSource, ParseFailure, ParseResult, UpdateChunk, hunks::is_file_marker,
 };
 use crate::text::TextLine;
+use error_stack::Report;
 pub(super) fn parse_chunk(
     lines: &[TextLine<'_>],
     start_index: usize,
     first_chunk: bool,
-) -> Result<(UpdateChunk, usize), ParseFailure> {
-    let header = lines[start_index].content.trim_end();
+    line_offset: usize,
+) -> ParseResult<(UpdateChunk, usize)> {
+    let patch_line = line_offset + start_index + 1;
+    let first = lines
+        .get(start_index)
+        .ok_or_else(|| Report::new(ParseFailure::hunk(patch_line, "expected update chunk")))?;
+    let header = first.content.trim_end();
     let (change_context, mut index) = if header == EMPTY_CHANGE_CONTEXT_MARKER {
         (None, start_index + 1)
-    } else if let Some(context) = lines[start_index]
-        .source
-        .strip_prefix(CHANGE_CONTEXT_MARKER)
-    {
+    } else if let Some(context) = first.source.strip_prefix(CHANGE_CONTEXT_MARKER) {
         (Some(context.to_owned()), start_index + 1)
     } else if first_chunk {
         (None, start_index)
     } else {
-        return Err(ParseFailure::hunk(
-            start_index + 1,
-            "expected '@@' change marker",
-        ));
+        return Err(ParseFailure::hunk(patch_line, "expected '@@' change marker").into());
     };
     let mut old_lines = ChunkLines::new();
     let mut new_lines = ChunkLines::new();
     let mut old_endings = ChunkEndings::new();
     let mut new_endings = ChunkEndings::new();
     let mut is_end_of_file = false;
-    while index + 1 < lines.len() {
-        let line = lines[index];
+    while let Some(line) = lines
+        .get(index)
+        .filter(|_| index + 1 < lines.len())
+        .copied()
+    {
         let marker = line.content.trim_end();
         if is_file_marker(marker)
             || marker == EMPTY_CHANGE_CONTEXT_MARKER
@@ -64,14 +67,13 @@ pub(super) fn parse_chunk(
             old_lines.push(content.to_owned());
             new_lines.push(content.to_owned());
         } else {
-            return Err(ParseFailure::hunk(index, "expected change line prefix"));
+            return Err(
+                ParseFailure::hunk(line_offset + index, "expected change line prefix").into(),
+            );
         }
     }
     if old_lines.is_empty() && new_lines.is_empty() {
-        return Err(ParseFailure::hunk(
-            start_index + 1,
-            "update chunk has no changes",
-        ));
+        return Err(ParseFailure::hunk(patch_line, "update chunk has no changes").into());
     }
     if is_end_of_file {
         while lines
@@ -83,6 +85,7 @@ pub(super) fn parse_chunk(
     }
     Ok((
         UpdateChunk {
+            patch_line: Some(patch_line),
             change_context,
             old_lines,
             new_lines,

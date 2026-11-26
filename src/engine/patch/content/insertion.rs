@@ -1,15 +1,20 @@
-use super::{matching::ChunkPlan, replacements::Replacement};
+use super::{
+    diagnostic::{ChunkError, ChunkResult},
+    matching::ChunkPlan,
+    replacements::Replacement,
+};
 use crate::{
     parser::UpdateChunk,
     seek_sequence::{LineSearchIndex, SequenceMatch},
 };
+use error_stack::ResultExt as _;
 pub(super) fn plan<'chunk>(
     original_lines: &[&str],
     search_index: &LineSearchIndex<'_, '_>,
     chunk: &'chunk UpdateChunk,
     remaining_chunks: &'chunk [UpdateChunk],
     line_index: usize,
-) -> anyhow::Result<ChunkPlan<'chunk>> {
+) -> ChunkResult<ChunkPlan<'chunk>> {
     let insertion_index = original_lines.len();
     let new_lines = chunk.new_lines.as_slice();
     let insertion_run = remaining_chunks
@@ -24,7 +29,9 @@ pub(super) fn plan<'chunk>(
         .checked_sub(inserted_pattern.len())
         .filter(|start| *start >= line_index)
     {
-        search_index.seek_exact_content(&inserted_pattern, start, true)?
+        search_index
+            .seek_exact_content(&inserted_pattern, start, true)
+            .change_context(ChunkError::AppliedLines)?
     } else {
         None
     };

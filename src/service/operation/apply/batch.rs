@@ -1,33 +1,37 @@
 use super::{
     super::{
-        OperationService,
-        result::{Failure, OperationOutput},
+        OperationError, OperationService,
+        result::{FailureScope, OperationOutput},
     },
     durable, success, workspace,
 };
-use crate::parser::FileHunk;
-use alloc::sync::Arc;
+use crate::{parser::FileHunk, service::RuntimeError};
+use error_stack::ResultExt as _;
 pub(super) fn execute(service: &OperationService, hunks: Vec<FileHunk>) -> OperationOutput {
     let mut output = OperationOutput::default();
-    let guard = match service.begin() {
+    let guard = match service
+        .begin()
+        .change_context(OperationError::Runtime(RuntimeError::ApplyBatch))
+        .attach_with(|| format!("file hunks in request: {}", hunks.len()))
+    {
         Ok(guard) => guard,
+        Err(error) => return OperationOutput::failed(error),
+    };
+    let plan = match workspace::plan(hunks, service.line_endings, &mut output) {
+        Ok(plan) => plan,
         Err(error) => {
-            let reason = Arc::new(error);
-            for hunk in &hunks {
-                let (kind, path) = crate::patch::hunk_context(hunk);
-                output.push_failure(Failure::file(kind, path, Arc::clone(&reason)));
-            }
+            output.fail(
+                FailureScope::Batch,
+                error.change_context(OperationError::Runtime(RuntimeError::Plan)),
+            );
             return output;
         }
     };
-    let plan = workspace::plan(hunks, service.line_endings);
-    for failure in plan.failures {
-        output.push_failure(failure);
-    }
     if plan.eliminated_all {
-        output.push_failure(Failure::global(String::from(
-            "No effective file operations remained after merging.",
-        )));
+        output.fail(
+            FailureScope::Batch,
+            OperationError::NoEffectiveChanges.into(),
+        );
     }
     if !plan.mutations.is_empty() {
         match durable::commit(&service.history, &plan.mutations, None) {
@@ -36,16 +40,7 @@ pub(super) fn execute(service: &OperationService, hunks: Vec<FileHunk>) -> Opera
                     output.push_success(success(&planned.mutation, id));
                 }
             }
-            Err(error) => {
-                let reason = Arc::new(error);
-                for planned in plan.mutations {
-                    output.push_failure(Failure::file(
-                        planned.mutation.kind,
-                        planned.mutation.display_path,
-                        Arc::clone(&reason),
-                    ));
-                }
-            }
+            Err(error) => output.fail(FailureScope::Batch, error),
         }
     }
     drop(guard);

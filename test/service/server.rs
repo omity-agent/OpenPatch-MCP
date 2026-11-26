@@ -1,6 +1,10 @@
 use super::Application;
-use crate::service::cli::{Cli, InputStyle};
+use crate::service::{
+    RuntimeError,
+    cli::{Cli, InputStyle},
+};
 use crate::text::policy::LineEndingOptions;
+use error_stack::{Report, ResultExt as _};
 use rmcp::{
     ClientHandler, ServiceExt,
     model::{CallToolRequestParams, CallToolResult},
@@ -15,10 +19,8 @@ mod undo_protocol;
 struct TestClient;
 impl ClientHandler for TestClient {}
 type Client = rmcp::service::RunningService<rmcp::RoleClient, TestClient>;
-async fn connect(
-    directory: &tempfile::TempDir,
-    style: InputStyle,
-) -> (Client, tokio::task::JoinHandle<anyhow::Result<()>>) {
+type ServerTask = tokio::task::JoinHandle<Result<(), Report<RuntimeError>>>;
+async fn connect(directory: &tempfile::TempDir, style: InputStyle) -> (Client, ServerTask) {
     let application = Application::with_database(
         &directory.path().join("history.lmdb"),
         Cli {
@@ -37,9 +39,11 @@ async fn connect(
     let (server_transport, client_transport) = tokio::io::duplex(8192);
     let server = tokio::spawn(async move {
         ServiceExt::serve(application, server_transport)
-            .await?
+            .await
+            .change_context(RuntimeError::InitializeTransport)?
             .waiting()
-            .await?;
+            .await
+            .change_context(RuntimeError::Transport)?;
         Ok(())
     });
     let client = ServiceExt::serve(TestClient, client_transport)
@@ -172,7 +176,14 @@ async fn call(client: &Client, name: &str, arguments: Value) -> CallToolResult {
         .unwrap()
 }
 fn output_text(result: &CallToolResult) -> &str {
-    result.content[0].as_text().unwrap().text.as_str()
+    result
+        .content
+        .first()
+        .unwrap()
+        .as_text()
+        .unwrap()
+        .text
+        .as_str()
 }
 fn output_value<'result>(result: &'result CallToolResult, pointer: &str) -> &'result Value {
     result

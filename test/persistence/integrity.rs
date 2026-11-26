@@ -1,10 +1,28 @@
 use super::{HistoryStore, mutation, present, record, store};
-use crate::operation::model::{Mutation, OperationKind};
+use crate::{
+    operation::{
+        OperationService,
+        model::{FileState, Mutation, OperationKind},
+    },
+    text::policy::LineEndingOptions,
+};
+use std::fs;
 #[test]
 fn damaged_raw_and_compressed_content_is_rejected() {
     for contents in [String::from("x"), "compress me\n".repeat(512)] {
         let directory = tempfile::tempdir().unwrap();
         let store = store(&directory);
+        let usable_file = directory.path().join("usable.txt");
+        fs::write(&usable_file, "usable").unwrap();
+        let usable_id = record(
+            &store,
+            &Mutation::single(
+                OperationKind::Add,
+                usable_file.clone(),
+                FileState::Missing,
+                present("usable"),
+            ),
+        );
         let mut mutation = mutation();
         mutation.changes.first_mut().unwrap().after = present(&contents);
         let id = record(&store, &mutation);
@@ -19,7 +37,23 @@ fn damaged_raw_and_compressed_content_is_rejected() {
         *bytes.last_mut().unwrap() ^= 0xff;
         raw.put(&mut writer, digest.as_bytes(), &bytes).unwrap();
         writer.commit().unwrap();
-        store.load(id).unwrap_err();
+        let service = OperationService::open(
+            &directory.path().join("history.lmdb"),
+            LineEndingOptions::default(),
+        )
+        .unwrap();
+        let output = service.undo(&[id.to_string(), usable_id.to_string()]);
+        let report = output.runtime_errors().unwrap();
+        let debug = format!("{report:?}");
+        assert!(debug.contains(&id.to_string()), "{debug}");
+        assert!(debug.contains(&digest.to_string()), "{debug}");
+        let result = output.structured().unwrap();
+        assert_eq!(result["succeeded"], false);
+        assert_eq!(result["successes"][0]["undoOf"], usable_id.to_string());
+        assert!(!usable_file.exists());
+        let text = output.render();
+        assert!(!text.contains(&id.to_string()), "{text}");
+        assert!(!text.contains("history.lmdb"), "{text}");
     }
 }
 #[test]

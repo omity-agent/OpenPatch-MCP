@@ -1,3 +1,4 @@
+#![feature(once_cell_try)]
 extern crate alloc;
 mod engine;
 pub mod service;

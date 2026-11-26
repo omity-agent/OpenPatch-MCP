@@ -10,7 +10,7 @@ fn assert_operations(output: &OperationOutput, expected: &[(&str, &Path)]) -> Ve
     assert!(output.succeeded(), "{rendered}");
     let ids = ids_from(&rendered);
     assert_eq!(ids.len(), expected.len(), "{rendered}");
-    let structured = output.structured();
+    let structured = output.structured().unwrap();
     for (index, &(kind, path)) in expected.iter().enumerate() {
         let label = path.file_name().unwrap().to_string_lossy();
         assert_eq!(structured["successes"][index]["kind"], kind);

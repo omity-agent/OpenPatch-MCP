@@ -1,4 +1,5 @@
 use core::{cell::OnceCell, ops::Range};
+use error_stack::{Report, ResultExt as _};
 mod index;
 mod nearest;
 mod ranking;
@@ -51,6 +52,23 @@ pub(crate) struct MatchTie {
     second: usize,
 }
 type MatchResult = Result<Option<SequenceMatch>, MatchTie>;
+type SearchResult = Result<Option<SequenceMatch>, Report<MatchTie>>;
+#[derive(Debug)]
+pub(crate) struct SearchWindow {
+    first_line: usize,
+    pattern_lines: usize,
+    rule_count: usize,
+    eof: bool,
+}
+impl core::fmt::Display for SearchWindow {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(
+            f,
+            "searched from source line {} ({} pattern lines, {} normalization rules, end-of-file: {})",
+            self.first_line, self.pattern_lines, self.rule_count, self.eof
+        )
+    }
+}
 impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
     #[must_use]
     pub(crate) fn new(lines: &'slice [&'text str]) -> Self {
@@ -62,7 +80,7 @@ impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
             nearest: OnceCell::new(),
         }
     }
-    pub(crate) fn seek(&self, pattern: &[String], start: usize, eof: bool) -> MatchResult {
+    pub(crate) fn seek(&self, pattern: &[String], start: usize, eof: bool) -> SearchResult {
         self.find_in(
             [&self.raw, &self.line_content]
                 .into_iter()
@@ -72,7 +90,7 @@ impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
             eof,
         )
     }
-    pub(crate) fn seek_exact(&self, pattern: &[String], start: usize, eof: bool) -> MatchResult {
+    pub(crate) fn seek_exact(&self, pattern: &[String], start: usize, eof: bool) -> SearchResult {
         self.find_in([&self.raw], pattern, start, eof)
     }
     pub(crate) fn seek_exact_content(
@@ -80,10 +98,15 @@ impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
         pattern: &[String],
         start: usize,
         eof: bool,
-    ) -> MatchResult {
+    ) -> SearchResult {
         self.find_in([&self.raw, &self.line_content], pattern, start, eof)
     }
-    pub(crate) fn seek_tolerant(&self, pattern: &[String], start: usize, eof: bool) -> MatchResult {
+    pub(crate) fn seek_tolerant(
+        &self,
+        pattern: &[String],
+        start: usize,
+        eof: bool,
+    ) -> SearchResult {
         self.find_in(&self.tolerant, pattern, start, eof)
     }
     fn find_in<'index>(
@@ -92,7 +115,7 @@ impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
         pattern: &[String],
         start: usize,
         eof: bool,
-    ) -> MatchResult {
+    ) -> SearchResult {
         if pattern.is_empty() {
             return Ok(Some(SequenceMatch::contiguous(start, start)));
         }
@@ -100,7 +123,13 @@ impl<'slice, 'text> LineSearchIndex<'slice, 'text> {
             let found = index
                 .cache
                 .get_or_init(|| SequenceIndex::new(self.lines, index.chain))
-                .find(self.lines, pattern, start, eof)?;
+                .find(self.lines, pattern, start, eof)
+                .attach_with(|| SearchWindow {
+                    first_line: start + 1,
+                    pattern_lines: pattern.len(),
+                    rule_count: index.chain.rule_count(),
+                    eof,
+                })?;
             if found.is_some() {
                 return Ok(found);
             }

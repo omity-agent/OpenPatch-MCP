@@ -2,13 +2,16 @@ mod explanation;
 mod labels;
 mod render;
 mod schema;
+use super::OperationError;
 use super::model::{OperationId, OperationKind};
+use error_stack::Report;
 use explanation::Diagnostic;
-pub(crate) use explanation::PathContext;
 use rmcp::schemars::JsonSchema;
 use schema::{remove_integer_format, require_failure_fields, require_success_fields};
 use sonic_rs::Serialize;
 use std::path::{Path, PathBuf};
+pub(crate) const INTERNAL_FAILURE: &str =
+    "An internal operation error occurred; see server diagnostics.";
 pub(crate) type PatchToolOutput = OperationOutput;
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
@@ -21,6 +24,9 @@ pub(crate) struct OperationOutput {
     succeeded: bool,
     successes: Vec<Success>,
     failures: Vec<Failure>,
+    #[serde(skip)]
+    #[schemars(skip)]
+    runtime_errors: Option<Report<[OperationError]>>,
 }
 impl Default for OperationOutput {
     fn default() -> Self {
@@ -28,25 +34,46 @@ impl Default for OperationOutput {
             succeeded: true,
             successes: Vec::new(),
             failures: Vec::new(),
+            runtime_errors: None,
         }
     }
 }
 impl OperationOutput {
-    pub(super) fn failed(reason: impl Into<Diagnostic>) -> Self {
-        Self {
-            succeeded: false,
-            successes: Vec::new(),
-            failures: vec![Failure::global(reason)],
-        }
+    pub(super) fn failed(report: Report<OperationError>) -> Self {
+        let mut output = Self::default();
+        output.fail(FailureScope::Batch, report);
+        output
     }
     pub(super) fn push_success(&mut self, success: Success) {
         self.successes.push(success);
     }
-    pub(super) fn push_failure(&mut self, failure: Failure) {
+    pub(super) fn fail(&mut self, scope: FailureScope, report: Report<OperationError>) {
         self.succeeded = false;
-        self.failures.push(failure);
+        if matches!(report.current_context(), &OperationError::Runtime(_)) {
+            let scoped = match scope {
+                FailureScope::Batch => report,
+                FailureScope::File(kind, path) => {
+                    report.attach(format!("{} {}", kind.tag(), path.display()))
+                }
+                FailureScope::Undo(id) => report.attach(format!("undo target: {id}")),
+            };
+            if let Some(errors) = self.runtime_errors.as_mut() {
+                errors.push(scoped);
+            } else {
+                self.runtime_errors = Some(scoped.expand());
+            }
+        } else {
+            self.failures
+                .push(Failure::new(scope, Diagnostic::from_report(report)));
+        }
     }
     pub(super) fn finish(mut self) -> Self {
+        if self.runtime_errors.is_some() && self.has_tool_output() {
+            self.failures.push(Failure::new(
+                FailureScope::Batch,
+                Diagnostic::summary(INTERNAL_FAILURE),
+            ));
+        }
         let labels = labels::PathLabels::new(&self);
         for success in &mut self.successes {
             success.path = labels.display(Path::new(&success.path));
@@ -65,8 +92,14 @@ impl OperationOutput {
     pub(crate) fn render(&self) -> String {
         render::operations(self)
     }
-    pub(crate) fn structured(&self) -> sonic_rs::Value {
-        sonic_rs::json!(self)
+    pub(crate) fn structured(&self) -> sonic_rs::Result<sonic_rs::Value> {
+        sonic_rs::to_value(self)
+    }
+    pub(crate) const fn runtime_errors(&self) -> Option<&Report<[OperationError]>> {
+        self.runtime_errors.as_ref()
+    }
+    pub(crate) const fn has_tool_output(&self) -> bool {
+        !self.successes.is_empty() || !self.failures.is_empty()
     }
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
@@ -122,7 +155,7 @@ impl Success {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 # [schemars (rename = "OperationFailure" , rename_all = "camelCase" , deny_unknown_fields , transform = require_failure_fields)]
-pub(super) struct Failure {
+struct Failure {
     operation: Option<FailedOperation>,
     undo_id: Option<String>,
     #[schemars(with = "String")]
@@ -135,30 +168,29 @@ struct FailedOperation {
     path: String,
 }
 impl Failure {
-    pub(super) fn file(kind: OperationKind, path: PathBuf, reason: impl Into<Diagnostic>) -> Self {
+    fn new(scope: FailureScope, reason: Diagnostic) -> Self {
+        let (operation, undo_id) = match scope {
+            FailureScope::Batch => (None, None),
+            FailureScope::File(kind, path) => (
+                Some(FailedOperation {
+                    kind,
+                    path: display_path(path),
+                }),
+                None,
+            ),
+            FailureScope::Undo(id) => (None, Some(id)),
+        };
         Self {
-            operation: Some(FailedOperation {
-                kind,
-                path: display_path(path),
-            }),
-            undo_id: None,
-            reason: reason.into(),
+            operation,
+            undo_id,
+            reason,
         }
     }
-    pub(super) fn undo(id: String, reason: impl Into<Diagnostic>) -> Self {
-        Self {
-            operation: None,
-            undo_id: Some(id),
-            reason: reason.into(),
-        }
-    }
-    pub(super) fn global(reason: impl Into<Diagnostic>) -> Self {
-        Self {
-            operation: None,
-            undo_id: None,
-            reason: reason.into(),
-        }
-    }
+}
+pub(super) enum FailureScope {
+    Batch,
+    File(OperationKind, PathBuf),
+    Undo(String),
 }
 fn display_path(path: PathBuf) -> String {
     path.into_os_string().to_string_lossy().into_owned()

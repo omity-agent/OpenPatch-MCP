@@ -1,7 +1,9 @@
-use super::{HistoryStore, native_path, payload::Digest};
+use super::{HistoryError, HistoryResult, HistoryStore, native_path, payload::Digest};
+use crate::operation::RelatedPath;
 use crate::operation::model::{
     FileState, Mutation, OperationId, PathChange, PathRole, StoredOperation,
 };
+use error_stack::{Report, ResultExt as _};
 use heed::RoTxn;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -31,55 +33,68 @@ pub(crate) struct Transition {
     pub(crate) after: FileState,
 }
 impl HistoryStore {
-    pub(crate) fn load(&self, id: OperationId) -> anyhow::Result<StoredOperation> {
-        let transaction = self.env.read_txn()?;
+    pub(crate) fn load(&self, id: OperationId) -> HistoryResult<StoredOperation> {
+        let transaction = self
+            .env
+            .read_txn()
+            .change_context(HistoryError::Access("start undo history read transaction"))?;
         let record = self.available(&transaction, id)?;
         let changes = record
             .changes
-            .into_iter()
-            .map(|artifact| {
-                Ok(PathChange {
-                    role: artifact.role,
-                    path: native_path::decode(&artifact.path)?,
-                    before: self.read_content(&transaction, artifact.before)?,
-                    after: self.read_content(&transaction, artifact.after)?,
-                })
-            })
-            .collect::<anyhow::Result<_>>()?;
+            .iter()
+            .map(|artifact| self.restore_artifact(&transaction, artifact))
+            .collect::<HistoryResult<_>>()
+            .attach_with(|| format!("operation {id}, sequence {}", record.sequence))?;
         Ok(StoredOperation { changes })
     }
     pub(super) fn available(
         &self,
         transaction: &RoTxn<'_>,
         id: OperationId,
-    ) -> anyhow::Result<Record> {
+    ) -> HistoryResult<Record> {
         let record = self
             .operations
-            .get(transaction, &id.value())?
-            .ok_or_else(|| anyhow::anyhow!("unknown operation ID: {id}"))?;
-        anyhow::ensure!(
-            (1..=2).contains(&record.changes.len()),
-            "invalid file state count in operation history"
-        );
+            .get(transaction, &id.value())
+            .change_context(HistoryError::Access("read operation record"))
+            .attach(id)?
+            .ok_or_else(|| Report::new(HistoryError::UnknownOperation(id)))?;
+        if !(1..=2).contains(&record.changes.len()) {
+            return Err(Report::new(HistoryError::Invalid(
+                "invalid file state count in operation history",
+            ))
+            .attach(format!(
+                "operation {id}, {} file states",
+                record.changes.len()
+            )));
+        }
         if let Some(value) = record.undone_by {
-            let undo_id = OperationId::from_stored(value)?;
-            anyhow::bail!("operation ID {id} was already undone by {undo_id}");
+            let undo = OperationId::from_stored(value)
+                .change_context(HistoryError::Invalid(
+                    "invalid undo reference in operation history",
+                ))
+                .attach(id)?;
+            return Err(HistoryError::AlreadyUndone { original: id, undo }.into());
         }
         Ok(record)
     }
-    pub(crate) fn for_undo(&self, ids: &[OperationId]) -> anyhow::Result<Vec<usize>> {
-        let transaction = self.env.read_txn()?;
+    pub(crate) fn for_undo(&self, ids: &[OperationId]) -> HistoryResult<Vec<usize>> {
+        let transaction = self
+            .env
+            .read_txn()
+            .change_context(HistoryError::Access("start undo ordering read transaction"))?;
         let mut ordered = ids
             .iter()
             .enumerate()
             .map(|(index, id)| {
                 let sequence = self
                     .operations
-                    .get(&transaction, &id.value())?
+                    .get(&transaction, &id.value())
+                    .change_context(HistoryError::Access("read operation sequence for undo"))
+                    .attach(*id)?
                     .map(|record| record.sequence);
                 Ok((index, sequence))
             })
-            .collect::<anyhow::Result<Vec<_>>>()?;
+            .collect::<HistoryResult<Vec<_>>>()?;
         ordered.sort_by_key(|&(index, sequence)| (core::cmp::Reverse(sequence), index));
         Ok(ordered.into_iter().map(|(index, _)| index).collect())
     }
@@ -89,24 +104,66 @@ impl HistoryStore {
         sequence: u64,
         mutation: &Mutation,
         undo_of: Option<OperationId>,
-    ) -> anyhow::Result<Record> {
+    ) -> HistoryResult<Record> {
         let changes = mutation
             .changes
             .iter()
             .map(|change| {
-                Ok(Artifact {
-                    role: change.role,
-                    path: native_path::encode(&change.path),
-                    before: self.retain_content(transaction, &change.before)?,
-                    after: self.retain_content(transaction, &change.after)?,
-                })
+                self.store_artifact(
+                    transaction,
+                    change.role,
+                    &change.path,
+                    &change.before,
+                    &change.after,
+                )
             })
-            .collect::<anyhow::Result<_>>()?;
+            .collect::<HistoryResult<_>>()?;
         Ok(Record {
             sequence,
             undo_of: undo_of.map(OperationId::value),
             undone_by: None,
             changes,
+        })
+    }
+    pub(super) fn store_artifact(
+        &self,
+        transaction: &mut heed::RwTxn<'_>,
+        role: PathRole,
+        path: &std::path::Path,
+        before: &FileState,
+        after: &FileState,
+    ) -> HistoryResult<Artifact> {
+        Ok(Artifact {
+            role,
+            path: native_path::encode(path),
+            before: self
+                .retain_content(transaction, before)
+                .attach("storing the before image")
+                .attach_with(|| RelatedPath::new(path))?,
+            after: self
+                .retain_content(transaction, after)
+                .attach("storing the after image")
+                .attach_with(|| RelatedPath::new(path))?,
+        })
+    }
+    pub(super) fn restore_artifact(
+        &self,
+        transaction: &RoTxn<'_>,
+        artifact: &Artifact,
+    ) -> HistoryResult<PathChange> {
+        let path = native_path::decode(&artifact.path)
+            .attach_with(|| format!("decoding {:?} file state", artifact.role))?;
+        Ok(PathChange {
+            role: artifact.role,
+            before: self
+                .read_content(transaction, artifact.before)
+                .attach("loading the before image")
+                .attach_with(|| RelatedPath::new(&path))?,
+            after: self
+                .read_content(transaction, artifact.after)
+                .attach("loading the after image")
+                .attach_with(|| RelatedPath::new(&path))?,
+            path,
         })
     }
 }

@@ -1,8 +1,12 @@
-use super::{diagnostic::match_failure_reason, replacements::Replacement};
+use super::{
+    diagnostic::{ChunkError, ChunkResult, unmatched},
+    replacements::Replacement,
+};
 use crate::{
     parser::UpdateChunk,
     seek_sequence::{LineSearchIndex, SequenceMatch},
 };
+use error_stack::ResultExt as _;
 pub(super) struct ChunkPlan<'chunk> {
     pub(super) forward: Option<Replacement<'chunk>>,
     pub(super) reverse: Option<Replacement<'chunk>>,
@@ -14,7 +18,7 @@ pub(super) fn plan_chunk<'chunk>(
     chunk: &'chunk UpdateChunk,
     remaining_chunks: &'chunk [UpdateChunk],
     line_index: usize,
-) -> anyhow::Result<ChunkPlan<'chunk>> {
+) -> ChunkResult<ChunkPlan<'chunk>> {
     let search_start = match chunk.change_context.as_ref() {
         Some(context) => seek_context(original_lines, search_index, context, line_index)?,
         None => line_index,
@@ -32,14 +36,21 @@ pub(super) fn plan_chunk<'chunk>(
     let new_lines = chunk.new_lines.as_slice();
     let old_pattern = crate::parser::search_lines(old_lines, &chunk.old_endings);
     let new_pattern = crate::parser::search_lines(new_lines, &chunk.new_endings);
-    if let Some(sequence_match) =
-        search_index.seek_exact_content(&old_pattern, search_start, chunk.is_end_of_file)?
-    {
+    let exact = |pattern: &[String], context| {
+        search_index
+            .seek_exact_content(pattern, search_start, chunk.is_end_of_file)
+            .change_context(context)
+    };
+    let tolerant = |pattern: &[String]| {
+        search_index
+            .seek_tolerant(pattern, search_start, chunk.is_end_of_file)
+            .change_context(ChunkError::ExpectedLines)
+    };
+    if let Some(sequence_match) = exact(&old_pattern, ChunkError::ExpectedLines)? {
         return Ok(forward_plan(sequence_match, old_lines, new_lines, chunk));
     }
     if !new_lines.is_empty()
-        && let Some(sequence_match) =
-            search_index.seek_exact_content(&new_pattern, search_start, chunk.is_end_of_file)?
+        && let Some(sequence_match) = exact(&new_pattern, ChunkError::AppliedLines)?
     {
         return Ok(reverse_plan(sequence_match, old_lines, new_lines, chunk));
     }
@@ -47,11 +58,7 @@ pub(super) fn plan_chunk<'chunk>(
     let fallback_old_pattern = old_pattern.get(..fallback_old.len()).unwrap();
     let fallback_new_pattern = new_pattern.get(..fallback_new.len()).unwrap();
     if fallback_old.len() != old_lines.len() {
-        if let Some(sequence_match) = search_index.seek_exact_content(
-            fallback_old_pattern,
-            search_start,
-            chunk.is_end_of_file,
-        )? {
+        if let Some(sequence_match) = exact(fallback_old_pattern, ChunkError::ExpectedLines)? {
             return Ok(forward_plan(
                 sequence_match,
                 fallback_old,
@@ -60,11 +67,7 @@ pub(super) fn plan_chunk<'chunk>(
             ));
         }
         if !fallback_new.is_empty()
-            && let Some(sequence_match) = search_index.seek_exact_content(
-                fallback_new_pattern,
-                search_start,
-                chunk.is_end_of_file,
-            )?
+            && let Some(sequence_match) = exact(fallback_new_pattern, ChunkError::AppliedLines)?
         {
             return Ok(reverse_plan(
                 sequence_match,
@@ -74,14 +77,11 @@ pub(super) fn plan_chunk<'chunk>(
             ));
         }
     }
-    if let Some(sequence_match) =
-        search_index.seek_tolerant(&old_pattern, search_start, chunk.is_end_of_file)?
-    {
+    if let Some(sequence_match) = tolerant(&old_pattern)? {
         return Ok(forward_plan(sequence_match, old_lines, new_lines, chunk));
     }
     if fallback_old.len() != old_lines.len()
-        && let Some(sequence_match) =
-            search_index.seek_tolerant(fallback_old_pattern, search_start, chunk.is_end_of_file)?
+        && let Some(sequence_match) = tolerant(fallback_old_pattern)?
     {
         return Ok(forward_plan(
             sequence_match,
@@ -107,12 +107,12 @@ pub(super) fn plan_chunk<'chunk>(
             next_line_index: insertion_index,
         });
     }
-    anyhow::bail!(match_failure_reason(
-        "Failed to find expected lines",
+    Err(unmatched(
+        ChunkError::ExpectedLines,
         original_lines,
         search_index,
         fallback_old,
-    ));
+    ))
 }
 pub(super) fn forward_plan<'chunk>(
     sequence_match: SequenceMatch,
@@ -153,17 +153,20 @@ fn seek_context(
     search_index: &LineSearchIndex<'_, '_>,
     context: &String,
     line_index: usize,
-) -> anyhow::Result<usize> {
+) -> ChunkResult<usize> {
     let pattern = core::slice::from_ref(context);
-    if let Some(sequence_match) = search_index.seek(pattern, line_index, false)? {
+    if let Some(sequence_match) = search_index
+        .seek(pattern, line_index, false)
+        .change_context(ChunkError::Context)?
+    {
         return Ok(sequence_match.end);
     }
-    anyhow::bail!(match_failure_reason(
-        "Failed to find context",
+    Err(unmatched(
+        ChunkError::Context,
         original_lines,
         search_index,
         pattern,
-    ));
+    ))
 }
 fn without_logical_trailing_empty<'chunk>(
     old_lines: &'chunk [String],

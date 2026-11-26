@@ -83,8 +83,8 @@ fn exercise_relative_patches() {
         assert!(ids_from(&rendered).is_empty(), "{rendered}");
         assert_contents(source, Some(SOURCE_BEFORE));
     };
-    reject("*** Add File: new.txt\n+new", "requires an absolute path");
-    reject("*** Delete File: source.txt", "requires an absolute path");
+    reject("*** Add File: new.txt\n+new", "an absolute path");
+    reject("*** Delete File: source.txt", "an absolute path");
     for (update, reason) in [
         ("@@\r\n-repeat\r\n+new", "equally close matches"),
         ("@@ repeat\r\n+new", "equally close matches"),

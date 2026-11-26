@@ -40,6 +40,9 @@ impl RuleChain {
     pub(super) const fn is_raw(self) -> bool {
         self.0.is_empty()
     }
+    pub(super) const fn rule_count(self) -> usize {
+        self.0.len()
+    }
     pub(super) fn skips_empty_lines(self) -> bool {
         self.0
             .iter()

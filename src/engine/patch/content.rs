@@ -1,11 +1,13 @@
 use crate::{
+    operation::OperationError,
     parser::UpdateChunk,
     seek_sequence,
     text::{TextLine, policy::EditLineEndings},
 };
+use error_stack::Report;
 use replacements::{Replacement, apply_replacements};
 use smallvec::SmallVec;
-mod diagnostic;
+pub(super) mod diagnostic;
 mod insertion;
 mod matching;
 mod replacements;
@@ -19,7 +21,7 @@ pub(super) struct DerivedContents {
     pub(super) before_contents: DerivedText,
     pub(super) contents: DerivedText,
     pub(super) applied_chunks: usize,
-    pub(super) errors: Vec<String>,
+    pub(super) errors: Vec<Report<OperationError>>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum DerivedText {
@@ -59,7 +61,7 @@ struct ReplacementPlan<'chunk> {
     forward_replacements: SmallVec<[Replacement<'chunk>; 4]>,
     reverse_replacements: SmallVec<[Replacement<'chunk>; 4]>,
     applied_chunks: usize,
-    errors: Vec<String>,
+    errors: Vec<Report<OperationError>>,
 }
 fn compute_replacements<'chunk>(
     original_lines: &[&str],
@@ -94,7 +96,14 @@ fn compute_replacements<'chunk>(
                 applied_chunks += 1;
             }
             Err(error) => {
-                errors.push(error.to_string());
+                errors.push(
+                    error
+                        .attach(diagnostic::ChunkPosition {
+                            number: chunks.len() - later.len(),
+                            patch_line: chunk.patch_line,
+                        })
+                        .change_context(OperationError::Chunk),
+                );
                 if mode == MatchMode::Verified {
                     forward_replacements.clear();
                     reverse_replacements.clear();

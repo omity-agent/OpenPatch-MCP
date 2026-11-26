@@ -1,4 +1,6 @@
+use super::model::OperationId;
 use catalog::{Journal, Record};
+use error_stack::Report;
 use heed::{
     Database, Env,
     byteorder::BigEndian,
@@ -12,6 +14,7 @@ mod intent;
 mod ledger;
 mod native_path;
 mod payload;
+mod recovery;
 pub(super) use catalog::Transition;
 #[cfg(test)]
 #[path = "../../../test/persistence.rs"]
@@ -19,6 +22,35 @@ mod tests;
 const RETAINED_OPERATIONS: u64 = 1000;
 type IdKey = I64<BigEndian>;
 type Counter = U64<BigEndian>;
+type HistoryResult<T> = Result<T, Report<HistoryError>>;
+#[derive(Debug, thiserror::Error)]
+pub(super) enum HistoryError {
+    #[error("failed to {0}")]
+    Access(&'static str),
+    #[error("{0}")]
+    Invalid(&'static str),
+    #[error("history registry lock is poisoned")]
+    RegistryPoisoned,
+    #[error("unknown operation ID: {0}")]
+    UnknownOperation(OperationId),
+    #[error("operation ID {original} was already undone by {undo}")]
+    AlreadyUndone {
+        original: OperationId,
+        undo: OperationId,
+    },
+}
+impl HistoryError {
+    pub(super) const fn is_undo_rejection(&self) -> bool {
+        matches!(
+            *self,
+            Self::UnknownOperation(_)
+                | Self::AlreadyUndone {
+                    original: _,
+                    undo: _
+                }
+        )
+    }
+}
 #[derive(Debug)]
 pub(super) struct HistoryStore {
     path: PathBuf,

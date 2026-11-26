@@ -29,7 +29,7 @@ fn edit_then_move_keeps_separate_ids_and_requires_reverse_undo_order() {
                 .try_into()
                 .unwrap();
         assert_ne!(edit_id, move_id);
-        let structured = applied.structured();
+        let structured = applied.structured().unwrap();
         assert_eq!(
             structured["successes"][0]["before"]["characterCount"],
             4_u64
@@ -41,8 +41,9 @@ fn edit_then_move_keeps_separate_ids_and_requires_reverse_undo_order() {
         let reopened = super::service(&directory);
         let premature = reopened.undo(core::slice::from_ref(&edit_id));
         assert!(!premature.succeeded());
-        assert_eq!(premature.structured()["successes"], sonic_rs::json!([]));
-        assert_eq!(premature.structured()["failures"][0]["undoId"], edit_id);
+        let rejected = premature.structured().unwrap();
+        assert_eq!(rejected["successes"], sonic_rs::json!([]));
+        assert_eq!(rejected["failures"][0]["undoId"], edit_id);
         assert!(
             premature
                 .render()
@@ -52,12 +53,18 @@ fn edit_then_move_keeps_separate_ids_and_requires_reverse_undo_order() {
         assert_eq!(fs::read_to_string(&destination).unwrap(), "updated\n");
         let moved_back = reopened.undo(core::slice::from_ref(&move_id));
         assert_operations(&moved_back, &[("MOVE", &source)]);
-        assert_eq!(moved_back.structured()["successes"][0]["undoOf"], move_id);
+        assert_eq!(
+            moved_back.structured().unwrap()["successes"][0]["undoOf"],
+            move_id
+        );
         assert_eq!(fs::read_to_string(&source).unwrap(), "updated\n");
         assert_eq!(fs::read_to_string(&destination).unwrap(), "displaced\n");
         let restored = reopened.undo(core::slice::from_ref(&edit_id));
         assert_operations(&restored, &[("EDIT", &source)]);
-        assert_eq!(restored.structured()["successes"][0]["undoOf"], edit_id);
+        assert_eq!(
+            restored.structured().unwrap()["successes"][0]["undoOf"],
+            edit_id
+        );
         assert_eq!(fs::read_to_string(source).unwrap(), "old\n");
     }
 }

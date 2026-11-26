@@ -1,6 +1,7 @@
 mod boundary;
 mod chunks;
 mod hunks;
+use error_stack::Report;
 use smallvec::SmallVec;
 use std::path::PathBuf;
 pub(crate) const BEGIN_PATCH_MARKER: &str = "*** Begin Patch";
@@ -12,7 +13,8 @@ pub(crate) const MOVE_TO_MARKER: &str = "*** Move to: ";
 pub(crate) const EOF_MARKER: &str = "*** End of File";
 pub(crate) const CHANGE_CONTEXT_MARKER: &str = "@@ ";
 pub(crate) const EMPTY_CHANGE_CONTEXT_MARKER: &str = "@@";
-pub fn parse_patch(patch: &str) -> Result<Vec<FileHunk>, ParseFailure> {
+type ParseResult<T> = Result<T, Report<ParseFailure>>;
+pub(crate) fn parse_patch(patch: &str) -> ParseResult<Vec<FileHunk>> {
     boundary::parse_patch_lines(patch)
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -48,6 +50,7 @@ impl<Target> FileHunk<Target> {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateChunk {
+    pub(crate) patch_line: Option<usize>,
     pub(crate) change_context: Option<String>,
     pub(crate) old_lines: ChunkLines,
     pub(crate) new_lines: ChunkLines,
@@ -90,22 +93,23 @@ pub(crate) fn search_lines(lines: &[String], endings: &[EndingSource]) -> ChunkL
         .collect()
 }
 #[derive(Debug, Clone, PartialEq, Eq, thiserror :: Error)]
-pub enum ParseFailure {
+pub(crate) enum ParseFailure {
     #[error("Invalid patch: {0}")]
-    Patch(String),
+    Patch(&'static str),
     #[error("Invalid patch hunk on line {line_number}: {message}")]
-    Hunk { line_number: usize, message: String },
+    Hunk {
+        line_number: usize,
+        message: &'static str,
+    },
+    #[error("Invalid patch hunk on line {line_number}: invalid path")]
+    Path { line_number: usize },
 }
 impl ParseFailure {
     #[must_use]
-    pub(crate) fn patch(message: &str) -> Self {
-        Self::Patch(message.to_owned())
-    }
-    #[must_use]
-    pub(crate) fn hunk(line_number: usize, message: &str) -> Self {
+    pub(crate) const fn hunk(line_number: usize, message: &'static str) -> Self {
         Self::Hunk {
             line_number,
-            message: message.to_owned(),
+            message,
         }
     }
 }

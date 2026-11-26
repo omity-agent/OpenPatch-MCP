@@ -93,7 +93,6 @@ version = "0.0.0"
 edition = "2024"
 
 [dependencies]
-anyhow = { version = "*", public = true }
 atomic-write-file = "*"
 blake3 = "*"
 bytecount = "*"
@@ -105,6 +104,7 @@ clap = { git = "https://github.com/clap-rs/clap", features = [
 ] }
 diffy = "*"
 directories = "*"
+error-stack = { git = "https://github.com/hashintel/hash", public = true }
 heed = { version = "*", default-features = false, features = ["serde-rmp"] }
 icu_properties = { git = "https://github.com/unicode-org/icu4x" }
 indexmap = "*"

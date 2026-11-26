@@ -19,7 +19,7 @@ where
             break;
         };
         let marker_index = cursor + marker_offset;
-        output.push_str(path_slice(path, cursor, marker_index));
+        output.push_str(path_slice(path, cursor, marker_index, original_path)?);
         let name_start = marker_index + 1;
         let Some(name_tail) = path.get(name_start..) else {
             return Err(PathExpansionError::InvalidBoundary {
@@ -32,7 +32,7 @@ where
             continue;
         };
         let name_end = name_start + close_offset;
-        let name = path_slice(path, name_start, name_end);
+        let name = path_slice(path, name_start, name_end, original_path)?;
         if is_windows_variable_name(name) {
             push_variable_value(original_path, name, &env_lookup, &mut output)?;
             cursor = name_end + 1;
@@ -41,7 +41,7 @@ where
             cursor = name_start;
         }
     }
-    output.push_str(path_slice(path, cursor, path.len()));
+    output.push_str(path_slice(path, cursor, path.len(), original_path)?);
     Ok(output)
 }
 fn push_variable_value<EnvLookup>(
@@ -70,11 +70,17 @@ where
     }
     Ok(())
 }
-fn path_slice(value: &str, start: usize, end: usize) -> &str {
-    let Some(slice) = value.get(start..end) else {
-        panic!("path expansion range is always on UTF-8 boundaries");
-    };
-    slice
+fn path_slice<'value>(
+    value: &'value str,
+    start: usize,
+    end: usize,
+    original_path: &str,
+) -> Result<&'value str, PathExpansionError> {
+    value
+        .get(start..end)
+        .ok_or_else(|| PathExpansionError::InvalidBoundary {
+            path: original_path.to_owned(),
+        })
 }
 fn is_windows_variable_name(name: &str) -> bool {
     if name.is_empty() {

@@ -1,7 +1,11 @@
 use crate::{
-    operation::{OperationOutput, OperationService},
-    service::cli::{Cli, InputStyle},
+    operation::{INTERNAL_FAILURE, OperationOutput, OperationService},
+    service::{
+        RuntimeError,
+        cli::{Cli, InputStyle},
+    },
 };
+use error_stack::{Report, ResultExt as _};
 use rmcp::{
     ErrorData as McpError, ServerHandler,
     handler::server::{
@@ -36,20 +40,20 @@ pub struct UndoPatchRequest {
 }
 impl Application {
     #[inline]
-    pub fn new(cli: Cli) -> anyhow::Result<Self> {
+    pub fn new(cli: Cli) -> Result<Self, Report<RuntimeError>> {
         Ok(Self {
             tool_router: Self::tool_router(cli.style)?,
             service: OperationService::open_default(cli.line_endings)?,
         })
     }
     #[cfg(test)]
-    fn with_database(path: &std::path::Path, cli: Cli) -> anyhow::Result<Self> {
+    fn with_database(path: &std::path::Path, cli: Cli) -> Result<Self, Report<RuntimeError>> {
         Ok(Self {
             tool_router: Self::tool_router(cli.style)?,
             service: OperationService::open(path, cli.line_endings)?,
         })
     }
-    fn tool_router(style: InputStyle) -> anyhow::Result<ToolRouter<Self>> {
+    fn tool_router(style: InputStyle) -> Result<ToolRouter<Self>, Report<RuntimeError>> {
         let mut router =
             ToolRouter::new().with_route((Self::undo_patch_tool_attr(), Self::undo_patch));
         add_apply_route(&mut router, style)?;
@@ -60,7 +64,7 @@ impl Application {
         Parameters(request): Parameters<ApplyPatchRequest>,
     ) -> Result<CallToolResult, McpError> {
         let output = self.service.apply(&request.patch);
-        to_tool_result(&output)
+        to_tool_result("apply_patch", &output)
     }
     fn apply_general(
         &self,
@@ -69,7 +73,7 @@ impl Application {
         let output = self
             .service
             .replace(&request.path, &request.old_string, &request.new_string);
-        to_tool_result(&output)
+        to_tool_result("apply_patch", &output)
     }
     # [tool (name = "undo_patch" , description = "When you want to undo changes, always use the `undo_patch` tool instead of manually rewriting them. The tool is more efficient and ensures that the undoed content are exactly the same as the original." , output_schema = rmcp :: handler :: server :: tool :: schema_for_type ::< crate :: operation :: PatchToolOutput > ())]
     async fn undo_patch(
@@ -77,27 +81,48 @@ impl Application {
         Parameters(request): Parameters<UndoPatchRequest>,
     ) -> Result<CallToolResult, McpError> {
         let output = self.service.undo(&request.ids);
-        to_tool_result(&output)
+        to_tool_result("undo_patch", &output)
     }
 }
-fn add_apply_route(router: &mut ToolRouter<Application>, style: InputStyle) -> anyhow::Result<()> {
-    match style { InputStyle :: General => router . add_route (ToolRoute :: new (apply_tool :: < ReplaceRequest > ("Replace an exact string in a file." ,) ? , Application :: apply_general ,)) , InputStyle :: Openai => router . add_route (ToolRoute :: new (apply_tool :: < ApplyPatchRequest > ("The `apply_patch` tool can be used to edit files. Each patch is assigned an ID in the format oppc-xxxxxxxx (8 lowercase Base36 digits). This is a FREEFORM tool, so do not wrap the patch in JSON." ,) ? , Application :: apply_openai ,)) , }
+fn add_apply_route(
+    router: &mut ToolRouter<Application>,
+    style: InputStyle,
+) -> Result<(), Report<RuntimeError>> {
+    match style { InputStyle :: General => router . add_route (ToolRoute :: new (apply_tool :: < ReplaceRequest > ("Replace an exact string in a file." ,) ? , Application :: apply_general ,)) , InputStyle :: Openai => router . add_route (ToolRoute :: new (apply_tool :: < ApplyPatchRequest > ("The `apply_patch` tool can be used to edit files. Only absolute paths are allowed. Each patch is assigned an ID. This is a FREEFORM tool, so do not wrap the patch in JSON." ,) ? , Application :: apply_openai ,)) , }
     Ok(())
 }
-fn apply_tool<Request>(description: &'static str) -> anyhow::Result<Tool>
+fn apply_tool<Request>(description: &'static str) -> Result<Tool, Report<RuntimeError>>
 where
     Request: schemars::JsonSchema + 'static,
 {
-    let input_schema = schema_for_input::<Request>().map_err(anyhow::Error::msg)?;
+    let input_schema = schema_for_input::<Request>().map_err(|error| {
+        Report::new(RuntimeError::ToolSchema(error)).attach(core::any::type_name::<Request>())
+    })?;
     Ok(Tool::new("apply_patch", description, input_schema)
         .with_raw_output_schema(schema_for_type::<crate::operation::PatchToolOutput>()))
 }
-fn to_tool_result(output: &OperationOutput) -> Result<CallToolResult, McpError> {
+fn to_tool_result(tool: &str, output: &OperationOutput) -> Result<CallToolResult, McpError> {
+    if let Some(report) = output.runtime_errors() {
+        eprintln!("error: {tool}: {report:?}");
+        if !output.has_tool_output() {
+            return Err(McpError::internal_error(INTERNAL_FAILURE, None));
+        }
+    }
+    encode_tool_result(output).map_err(|report| {
+        eprintln!("error: {tool}: {report:?}");
+        McpError::internal_error(INTERNAL_FAILURE, None)
+    })
+}
+fn encode_tool_result(output: &OperationOutput) -> Result<CallToolResult, Report<RuntimeError>> {
     let succeeded = output.succeeded();
     let content = vec![ContentBlock::text(output.render())];
-    let serialized = output.structured();
+    let serialized = output
+        .structured()
+        .change_context(RuntimeError::ToolResult)
+        .attach("serializing the operation output")?;
     let structured_content = rmcp::serde_json::Value::deserialize(&serialized)
-        .map_err(|error| McpError::internal_error(error.to_string(), None))?;
+        .change_context(RuntimeError::ToolResult)
+        .attach("converting structured content to the MCP transport representation")?;
     let mut result = if succeeded {
         CallToolResult::success(content)
     } else {

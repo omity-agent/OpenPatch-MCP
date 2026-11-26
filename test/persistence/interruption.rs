@@ -60,7 +60,14 @@ fn recovery_conflict_preserves_intent_and_all_external_bytes() {
     fs::write(root.join("source.txt"), "external").unwrap();
     let store = store(&directory);
     let guard = store.lock().unwrap();
-    assert!(durable::resume(&store).is_err());
+    let report = durable::resume(&store).unwrap_err();
+    let diagnostic = format!("{report:?}");
+    assert!(diagnostic.contains(&read(root, "id")), "{diagnostic}");
+    assert!(diagnostic.contains("source.txt"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("file changed outside the recorded operation"),
+        "{diagnostic}"
+    );
     assert!(store.recovery().unwrap().is_some());
     assert_file(root, "source.txt", "external");
     assert_file(root, "destination.txt", "source");

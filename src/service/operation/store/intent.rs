@@ -1,125 +1,156 @@
-use super::{
-    HistoryStore, Transition,
-    catalog::{Artifact, Journal},
-    ledger, native_path,
-};
+use super::{HistoryError, HistoryResult, HistoryStore, Transition, catalog::Journal, ledger};
 use crate::operation::model::{Mutation, OperationId, PathRole};
-use anyhow::Context as _;
+use error_stack::{Report, ResultExt as _};
 impl HistoryStore {
     pub(crate) fn prepare(
         &self,
         mutations: &[Mutation],
         files: &[Transition],
         undo_of: Option<OperationId>,
-    ) -> anyhow::Result<Vec<OperationId>> {
-        anyhow::ensure!(
-            !mutations.is_empty(),
-            "cannot prepare an empty operation batch"
-        );
-        let mut transaction = self.env.write_txn()?;
-        anyhow::ensure!(
-            self.pending.is_empty(&transaction)?,
-            "operation recovery is required"
-        );
+    ) -> HistoryResult<Vec<OperationId>> {
+        if mutations.is_empty() {
+            return Err(HistoryError::Invalid("cannot prepare an empty operation batch").into());
+        }
+        let mut transaction = self.env.write_txn().change_context(HistoryError::Access(
+            "start durable intent write transaction",
+        ))?;
+        if !self
+            .pending
+            .is_empty(&transaction)
+            .change_context(HistoryError::Access("check whether recovery is pending"))?
+        {
+            return Err(HistoryError::Invalid("operation recovery is required").into());
+        }
         if let Some(target) = undo_of {
-            anyhow::ensure!(mutations.len() == 1, "undo must prepare one operation");
+            if mutations.len() != 1 {
+                return Err(
+                    Report::new(HistoryError::Invalid("undo must prepare one operation")).attach(
+                        format!(
+                            "undoing {target} would prepare {} operations",
+                            mutations.len()
+                        ),
+                    ),
+                );
+            }
             self.available(&transaction, target)?;
         }
-        let mut sequence = self.sequence.get(&transaction, &0)?.unwrap_or(0);
+        let mut sequence = self
+            .sequence
+            .get(&transaction, &0)
+            .change_context(HistoryError::Access("read operation sequence counter"))?
+            .unwrap_or(0);
         let mut ids = Vec::with_capacity(mutations.len());
         let mut records = Vec::with_capacity(mutations.len());
         for mutation in mutations {
             let id = ledger::allocate(self, &transaction, &ids, OperationId::random)?;
-            sequence = sequence
-                .checked_add(1)
-                .context("operation sequence overflow")?;
+            sequence = sequence.checked_add(1).ok_or_else(|| {
+                Report::new(HistoryError::Invalid("operation sequence overflow"))
+                    .attach(id)
+                    .attach(format!("previous sequence: {sequence}"))
+            })?;
             records.push((
                 id.value(),
-                self.record(&mut transaction, sequence, mutation, undo_of)?,
+                self.record(&mut transaction, sequence, mutation, undo_of)
+                    .attach_with(|| {
+                        format!(
+                            "recording {} {id} at sequence {sequence}",
+                            mutation.kind.tag()
+                        )
+                    })?,
             ));
             ids.push(id);
         }
         let artifacts = files
             .iter()
             .map(|file| {
-                Ok(Artifact {
-                    role: PathRole::Single,
-                    path: native_path::encode(&file.path),
-                    before: self.retain_content(&mut transaction, &file.before)?,
-                    after: self.retain_content(&mut transaction, &file.after)?,
-                })
+                self.store_artifact(
+                    &mut transaction,
+                    PathRole::Single,
+                    &file.path,
+                    &file.before,
+                    &file.after,
+                )
             })
-            .collect::<anyhow::Result<_>>()?;
-        self.pending.put(
-            &mut transaction,
-            &0,
-            &Journal {
-                records,
-                files: artifacts,
-            },
-        )?;
-        self.sequence.put(&mut transaction, &0, &sequence)?;
+            .collect::<HistoryResult<_>>()?;
+        let batch_ids = || format!("operation IDs: {}", OperationId::list(&ids));
+        self.pending
+            .put(
+                &mut transaction,
+                &0,
+                &Journal {
+                    records,
+                    files: artifacts,
+                },
+            )
+            .change_context(HistoryError::Access("write pending operation journal"))
+            .attach_with(batch_ids)?;
+        self.sequence
+            .put(&mut transaction, &0, &sequence)
+            .change_context(HistoryError::Access("store operation sequence counter"))
+            .attach_with(|| format!("sequence: {sequence}"))?;
         transaction
             .commit()
-            .context("failed to persist operation intent")?;
+            .change_context(HistoryError::Access("persist operation intent"))
+            .attach_with(batch_ids)?;
         Ok(ids)
     }
-    pub(crate) fn recovery(&self) -> anyhow::Result<Option<Vec<Transition>>> {
-        let transaction = self.env.read_txn()?;
-        let Some(journal) = self
-            .pending
-            .get(&transaction, &0)
-            .context("failed to read recovery intent")?
-        else {
-            return Ok(None);
-        };
-        let transitions = journal
-            .files
-            .into_iter()
-            .map(|artifact| {
-                Ok(Transition {
-                    path: native_path::decode(&artifact.path)?,
-                    before: self.read_content(&transaction, artifact.before)?,
-                    after: self.read_content(&transaction, artifact.after)?,
-                })
-            })
-            .collect::<anyhow::Result<_>>()?;
-        Ok(Some(transitions))
-    }
-    pub(crate) fn finish(&self) -> anyhow::Result<Vec<OperationId>> {
-        let mut transaction = self.env.write_txn()?;
+    pub(crate) fn finish(&self) -> HistoryResult<Vec<OperationId>> {
+        let mut transaction = self.env.write_txn().change_context(HistoryError::Access(
+            "start history finalization transaction",
+        ))?;
         let ids = self.finalize(&mut transaction)?;
         transaction
             .commit()
-            .context("failed to finalize operation history; recovery is required")?;
+            .change_context(HistoryError::Access("commit history finalization"))?;
         Ok(ids)
     }
     pub(super) fn finalize(
         &self,
         transaction: &mut heed::RwTxn<'_>,
-    ) -> anyhow::Result<Vec<OperationId>> {
+    ) -> HistoryResult<Vec<OperationId>> {
         let journal = self
             .pending
-            .get(transaction, &0)?
-            .context("operation intent is missing")?;
+            .get(transaction, &0)
+            .change_context(HistoryError::Access("read pending journal to finalize"))?
+            .ok_or_else(|| Report::new(HistoryError::Invalid("operation intent is missing")))?;
         let mut ids = Vec::with_capacity(journal.records.len());
         for (value, record) in journal.records {
-            let id = OperationId::from_stored(value)?;
+            let id = OperationId::from_stored(value)
+                .change_context(HistoryError::Invalid(
+                    "invalid operation ID in pending record",
+                ))
+                .attach_with(|| format!("pending sequence: {}", record.sequence))?;
             if let Some(target) = record.undo_of {
-                let original = OperationId::from_stored(target)?;
+                let original = OperationId::from_stored(target)
+                    .change_context(HistoryError::Invalid(
+                        "invalid undo target in pending record",
+                    ))
+                    .attach(id)?;
                 let mut consumed = self.available(transaction, original)?;
                 consumed.undone_by = Some(value);
-                self.operations.put(transaction, &target, &consumed)?;
+                self.operations
+                    .put(transaction, &target, &consumed)
+                    .change_context(HistoryError::Access("mark operation as undone"))
+                    .attach_with(|| format!("operation {original} undone by {id}"))?;
             }
-            self.chronology.put(transaction, &record.sequence, &value)?;
-            self.operations.put(transaction, &value, &record)?;
+            self.chronology
+                .put(transaction, &record.sequence, &value)
+                .change_context(HistoryError::Access("finalize operation chronology entry"))
+                .attach(id)
+                .attach_with(|| format!("sequence: {}", record.sequence))?;
+            self.operations
+                .put(transaction, &value, &record)
+                .change_context(HistoryError::Access("finalize operation record"))
+                .attach(id)?;
             ids.push(id);
         }
         for artifact in journal.files {
             self.release_content(transaction, artifact.before)?;
             self.release_content(transaction, artifact.after)?;
         }
-        self.pending.delete(transaction, &0)?;
+        self.pending
+            .delete(transaction, &0)
+            .change_context(HistoryError::Access("clear finalized operation journal"))?;
         self.prune(transaction)?;
         Ok(ids)
     }

@@ -59,7 +59,8 @@ fn pruning_releases_only_last_references_and_keeps_newest_thousand() {
         .collect::<Vec<_>>();
     let ids = store.prepare(&mutations, &[], None).unwrap();
     store.finish().unwrap();
-    store.load(*ids.first().unwrap()).unwrap_err();
+    let pruned = store.load(*ids.first().unwrap()).unwrap_err();
+    assert!(pruned.current_context().is_undo_rejection());
     store.load(*ids.last().unwrap()).unwrap();
     let transaction = store.env.read_txn().unwrap();
     assert_eq!(store.operations.len(&transaction).unwrap(), 1000);

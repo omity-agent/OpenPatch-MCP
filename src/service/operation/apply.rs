@@ -7,21 +7,25 @@ mod reversal;
 pub(super) mod undo;
 mod workspace;
 use super::{
-    OperationService,
+    OperationError, OperationService,
     model::{Mutation, OperationId, OperationKind, PathRole},
-    result::{Failure, FileStats, OperationOutput, Success},
+    result::{FailureScope, FileStats, OperationOutput, Success},
 };
 use crate::parser::{ChunkEndings, ChunkLines, EndingSource, FileHunk, UpdateChunk};
+pub(super) use merge::MergeError;
 pub(super) fn execute(service: &OperationService, patch: &str) -> OperationOutput {
     if patch.trim().is_empty() {
-        return OperationOutput::failed(String::from("patch must not be empty"));
+        return OperationOutput::failed(OperationError::EmptyPatch.into());
     }
     let hunks = match crate::parser::parse_patch(patch) {
         Ok(hunks) => hunks,
-        Err(error) => return OperationOutput::failed(error.to_string()),
+        Err(error) => {
+            let context = OperationError::expansion(&error, OperationError::Parse);
+            return OperationOutput::failed(error.change_context(context));
+        }
     };
     if hunks.is_empty() {
-        return OperationOutput::failed(String::from("No files were modified."));
+        return OperationOutput::failed(OperationError::NoFiles.into());
     }
     batch::execute(service, hunks)
 }
@@ -31,16 +35,15 @@ pub(super) fn execute_replacement(
     old_string: &str,
     new_string: &str,
 ) -> OperationOutput {
-    let display_path = std::path::PathBuf::from(path);
     let expanded_path = match crate::path_expansion::expand_path(path) {
         Ok(expanded) => expanded,
         Err(error) => {
             let mut output = OperationOutput::default();
-            output.push_failure(Failure::file(
-                OperationKind::Edit,
-                display_path,
-                error.to_string(),
-            ));
+            let context = OperationError::expansion(&error, OperationError::ExpandPath);
+            output.fail(
+                FailureScope::File(OperationKind::Edit, path.into()),
+                error.change_context(context),
+            );
             return output;
         }
     };
@@ -52,6 +55,7 @@ pub(super) fn execute_replacement(
             path: expanded_path,
             move_path: None,
             chunks: vec![UpdateChunk {
+                patch_line: None,
                 change_context: None,
                 old_lines,
                 new_lines,
@@ -88,16 +92,20 @@ pub(super) fn logical_stats(mutation: &Mutation) -> (Option<FileStats>, Option<F
     (before, after)
 }
 fn before_contents(mutation: &Mutation) -> Option<&str> {
-    let change = mutation
-        .change(PathRole::Source)
-        .or_else(|_| mutation.change(PathRole::Single))
-        .ok()?;
+    let role = if mutation.kind == OperationKind::Move {
+        PathRole::Source
+    } else {
+        PathRole::Single
+    };
+    let change = mutation.changes.iter().find(|change| change.role == role)?;
     change.before.contents()
 }
 fn after_contents(mutation: &Mutation) -> Option<&str> {
-    let change = mutation
-        .change(PathRole::Destination)
-        .or_else(|_| mutation.change(PathRole::Single))
-        .ok()?;
+    let role = if mutation.kind == OperationKind::Move {
+        PathRole::Destination
+    } else {
+        PathRole::Single
+    };
+    let change = mutation.changes.iter().find(|change| change.role == role)?;
     change.after.contents()
 }

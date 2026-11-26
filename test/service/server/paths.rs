@@ -1,5 +1,9 @@
 use super::{InputStyle, call, connect, json, output_text, output_value};
 use core::fmt::Write as _;
+use rmcp::{
+    model::{CallToolRequestParams, ErrorCode},
+    service::ServiceError,
+};
 use std::fs;
 #[tokio::test]
 async fn apply_and_undo_share_component_based_path_labels() {
@@ -92,13 +96,15 @@ async fn mixed_failures_and_expansion_errors_do_not_expose_absolute_paths() {
             .contains("tests/a.rs")
     );
     let invalid = root.join("${}.txt");
-    let malformed = call(&client, "apply_patch", json!({"patch": format!("*** Begin Patch\n*** Add File: {}\n+contents\n*** End Patch", invalid.display())})).await;
+    let malformed = call(&client, "apply_patch", json!({"patch": format!("\r\n \n<<'EOF'\n*** Begin Patch\n*** Add File: {}\n+contents\n*** End Patch\nEOF", invalid.display())})).await;
     assert_eq!(malformed.is_error, Some(true));
+    let parse_reason = output_value(&malformed, "/failures/0/reason")
+        .as_str()
+        .unwrap();
+    assert!(parse_reason.contains("hunk on line 5"), "{parse_reason}");
     assert!(
-        output_value(&malformed, "/failures/0/reason")
-            .as_str()
-            .unwrap()
-            .contains("'${}.txt'")
+        parse_reason.contains("empty environment variable name in path '${}.txt'"),
+        "{parse_reason}"
     );
     for result in [&failed, &malformed] {
         let reason = output_value(result, "/failures/0/reason").as_str().unwrap();
@@ -107,4 +113,43 @@ async fn mixed_failures_and_expansion_errors_do_not_expose_absolute_paths() {
     }
     client.cancel().await.unwrap();
     server.await.unwrap().unwrap();
+}
+#[tokio::test]
+async fn history_lock_failure_is_a_sanitized_protocol_error() -> Result<(), ServiceError> {
+    let directory = tempfile::tempdir().unwrap();
+    let (client, server) = connect(&directory, InputStyle::Openai).await;
+    let lock = directory.path().join("history.lmdb/operations.lock");
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let target = directory.path().join("not-written.txt");
+    let patch = format!(
+        "*** Begin Patch\n*** Add File: {}\n+new\n*** End Patch",
+        target.display()
+    );
+    let service_error = client
+        .call_tool(
+            CallToolRequestParams::new(String::from("apply_patch"))
+                .with_arguments(json!({"patch": patch}).as_object().unwrap().clone()),
+        )
+        .await
+        .unwrap_err();
+    let ServiceError::McpError(error) = service_error else {
+        return Err(service_error);
+    };
+    assert_eq!(error.code, ErrorCode::INTERNAL_ERROR);
+    assert!(error.data.is_none());
+    assert!(
+        !error.message.contains("operations.lock"),
+        "{}",
+        error.message
+    );
+    assert!(
+        !error
+            .message
+            .contains(directory.path().display().to_string().as_str())
+    );
+    assert!(!target.exists());
+    client.cancel().await.unwrap();
+    server.await.unwrap().unwrap();
+    Ok(())
 }

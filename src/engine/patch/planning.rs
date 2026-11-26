@@ -1,14 +1,18 @@
 use super::addressing::BoundPath;
 use crate::{
-    operation::model::{FileState, Mutation, OperationKind},
+    operation::{
+        FileProblem, OperationError, OperationResult, RelatedPath,
+        model::{FileState, Mutation, OperationKind},
+    },
     parser::FileHunk,
     text::policy::{CreateLineEndings, LineEndingOptions},
 };
+use error_stack::Report;
 use smallvec::{SmallVec, smallvec};
 use std::path::{Path, PathBuf};
 pub(crate) struct PlannedHunk {
     pub(crate) mutations: SmallVec<[Mutation; 2]>,
-    pub(crate) chunk_errors: Vec<String>,
+    pub(crate) chunk_errors: Vec<Report<OperationError>>,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SnapshotRequest {
@@ -18,8 +22,8 @@ pub(crate) enum SnapshotRequest {
 pub(crate) fn plan_hunk(
     hunk: FileHunk<BoundPath>,
     line_endings: LineEndingOptions,
-    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> anyhow::Result<FileState>,
-) -> anyhow::Result<PlannedHunk> {
+    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> OperationResult<FileState>,
+) -> OperationResult<PlannedHunk> {
     match hunk {
         FileHunk::Add { path, contents } => {
             plan_add(path.path, contents, line_endings.create, snapshot)
@@ -36,8 +40,8 @@ fn plan_add(
     path: PathBuf,
     contents: String,
     line_endings: CreateLineEndings,
-    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> anyhow::Result<FileState>,
-) -> anyhow::Result<PlannedHunk> {
+    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> OperationResult<FileState>,
+) -> OperationResult<PlannedHunk> {
     let observed = snapshot(
         &path,
         SnapshotRequest::ReadText("Failed to inspect file before adding"),
@@ -55,14 +59,15 @@ fn plan_add(
 }
 fn plan_delete(
     path: PathBuf,
-    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> anyhow::Result<FileState>,
-) -> anyhow::Result<PlannedHunk> {
-    let before = snapshot(
-        &path,
-        SnapshotRequest::ReadText("Failed to read file to delete"),
-    )?;
+    snapshot: &mut impl FnMut(&Path, SnapshotRequest) -> OperationResult<FileState>,
+) -> OperationResult<PlannedHunk> {
+    const ACTION: &str = "Failed to delete file";
+    let before = snapshot(&path, SnapshotRequest::ReadText(ACTION))?;
     if before == FileState::Missing {
-        anyhow::bail!("Failed to delete file: file does not exist");
+        return Err(
+            Report::new(OperationError::file_input(ACTION, FileProblem::Missing))
+                .attach(RelatedPath::new(&path)),
+        );
     }
     Ok(PlannedHunk {
         mutations: smallvec![Mutation::single(

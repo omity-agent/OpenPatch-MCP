@@ -1,18 +1,23 @@
 use super::{
     super::{
-        OperationService,
+        OperationError, OperationResult, OperationService,
         model::{Mutation, OperationId, OperationKind},
-        result::{Failure, OperationOutput, Success},
+        result::{FailureScope, OperationOutput, Success},
     },
     durable, reversal,
     workspace::PlannedMutation,
 };
-use alloc::sync::Arc;
+use crate::service::RuntimeError;
+use error_stack::{Report, ResultExt as _};
 pub(crate) fn execute(service: &OperationService, id_texts: &[String]) -> OperationOutput {
     if id_texts.is_empty() {
-        return OperationOutput::failed(String::from("ids must not be empty"));
+        return OperationOutput::failed(OperationError::EmptyUndo.into());
     }
-    let guard = match service.begin() {
+    let guard = match service
+        .begin()
+        .change_context(OperationError::Runtime(RuntimeError::UndoBatch))
+        .attach_with(|| format!("undo targets in request: {}", id_texts.len()))
+    {
         Ok(guard) => guard,
         Err(error) => return OperationOutput::failed(error),
     };
@@ -21,33 +26,43 @@ pub(crate) fn execute(service: &OperationService, id_texts: &[String]) -> Operat
     for id_text in id_texts {
         match OperationId::parse(id_text) {
             Ok(id) => targets.push((id_text.clone(), id)),
-            Err(error) => output.push_failure(Failure::undo(id_text.clone(), error.to_string())),
+            Err(error) => output.fail(FailureScope::Undo(id_text.clone()), error),
         }
     }
     let target_ids = targets
         .iter()
         .map(|target_entry| target_entry.1)
         .collect::<Vec<_>>();
-    let order = match service.history.for_undo(&target_ids) {
+    let order = match service
+        .history
+        .for_undo(&target_ids)
+        .change_context(OperationError::Runtime(RuntimeError::OrderUndo))
+        .attach_with(|| service.history.location())
+        .attach_with(|| format!("undo targets: {}", OperationId::list(&target_ids)))
+    {
         Ok(order) => order,
         Err(error) => {
-            let reason = Arc::new(error);
-            for (id_text, _) in targets {
-                output.push_failure(Failure::undo(id_text, Arc::clone(&reason)));
-            }
+            output.fail(FailureScope::Batch, error);
             return output;
         }
     };
     for index in order {
         let Some((id_text, target)) = targets.get(index).cloned() else {
-            output.push_failure(Failure::global(String::from(
-                "undo target ordering returned an invalid index",
-            )));
+            output.fail(
+                FailureScope::Batch,
+                Report::new(OperationError::Runtime(RuntimeError::Invariant(
+                    "undo target ordering returned an invalid index",
+                )))
+                .attach(format!(
+                    "index: {index}; requested targets: {}",
+                    targets.len()
+                )),
+            );
             return output;
         };
         match commit(service, target) {
             Ok((mutation, id)) => output.push_success(success(&mutation, id, target)),
-            Err(error) => output.push_failure(Failure::undo(id_text, error)),
+            Err(error) => output.fail(FailureScope::Undo(id_text), error),
         }
     }
     drop(guard);
@@ -56,9 +71,18 @@ pub(crate) fn execute(service: &OperationService, id_texts: &[String]) -> Operat
 fn commit(
     service: &OperationService,
     target: OperationId,
-) -> anyhow::Result<(Mutation, OperationId)> {
-    durable::resume(&service.history)?;
-    let stored = service.history.load(target)?;
+) -> OperationResult<(Mutation, OperationId)> {
+    durable::resume(&service.history)
+        .change_context(OperationError::Runtime(RuntimeError::UndoBatch))?;
+    let stored = service.history.load(target).map_err(|error| {
+        if error.current_context().is_undo_rejection() {
+            error.change_context(OperationError::UndoTarget)
+        } else {
+            error
+                .change_context(OperationError::Runtime(RuntimeError::LoadUndo))
+                .attach(service.history.location())
+        }
+    })?;
     let mutation = reversal::plan(&stored)?;
     let planned = PlannedMutation {
         observed: mutation
@@ -73,10 +97,11 @@ fn commit(
         core::slice::from_ref(&planned),
         Some(target),
     )?;
-    let id = ids
-        .first()
-        .copied()
-        .ok_or_else(|| anyhow::anyhow!("undo committed without an operation ID"))?;
+    let id = ids.first().copied().ok_or_else(|| {
+        Report::new(OperationError::Runtime(RuntimeError::Invariant(
+            "undo committed without an operation ID",
+        )))
+    })?;
     Ok((planned.mutation, id))
 }
 fn success(mutation: &Mutation, id: OperationId, target: OperationId) -> Success {

@@ -1,8 +1,15 @@
 use crate::text::LineEndings;
-use anyhow::Context as _;
 use diffy::DiffOptions;
-const CONFLICT_REASON: &str = "current file changes conflict with the operation being undone";
-pub(super) fn reverse_contents(before: &str, after: &str, current: &str) -> anyhow::Result<String> {
+use error_stack::{Report, ResultExt as _};
+#[derive(Debug, thiserror::Error)]
+pub(in crate::service::operation) enum MergeError {
+    #[error("current file changes conflict with the operation being undone")]
+    Conflict,
+    #[error("operation is already undone")]
+    AlreadyUndone,
+}
+type MergeResult<T> = Result<T, Report<MergeError>>;
+pub(super) fn reverse_contents(before: &str, after: &str, current: &str) -> MergeResult<String> {
     if current == after {
         return Ok(before.to_owned());
     }
@@ -13,19 +20,25 @@ pub(super) fn reverse_contents(before: &str, after: &str, current: &str) -> anyh
     let reversed = reverse_normalized(&normalized_before, &normalized_after, &normalized_current)?;
     Ok(line_endings.render(reversed))
 }
-fn reverse_normalized(before: &str, after: &str, current: &str) -> anyhow::Result<String> {
+fn reverse_normalized(before: &str, after: &str, current: &str) -> MergeResult<String> {
     if after == before {
         return Ok(current.to_owned());
     }
     if current == before {
-        anyhow::bail!("operation is already undone");
+        return Err(MergeError::AlreadyUndone.into());
     }
     let mut options = DiffOptions::new();
     options.set_context_len(0);
-    let reversed = transfer_changes(&options, after, before, current)?;
-    let locally_modified_before = transfer_changes(&options, after, current, before)?;
+    let reversed = transfer_changes(&options, after, before, current)
+        .attach("reversing the recorded edit against the current file")?;
+    let locally_modified_before = transfer_changes(&options, after, current, before)
+        .attach("replaying independent changes against the recorded before state")?;
     if reversed != locally_modified_before {
-        anyhow::bail!(CONFLICT_REASON);
+        return Err(Report::new(MergeError::Conflict).attach(format!(
+            "merged results differ ({} bytes vs {} bytes)",
+            reversed.len(),
+            locally_modified_before.len()
+        )));
     }
     Ok(reversed)
 }
@@ -34,7 +47,16 @@ fn transfer_changes(
     source: &str,
     target: &str,
     destination: &str,
-) -> anyhow::Result<String> {
+) -> MergeResult<String> {
     let patch = options.create_patch(source, target);
-    diffy::apply(destination, &patch).context(CONFLICT_REASON)
+    diffy::apply(destination, &patch)
+        .change_context(MergeError::Conflict)
+        .attach_with(|| {
+            format!(
+                "normalized file lengths: {} source, {} target, {} destination bytes",
+                source.len(),
+                target.len(),
+                destination.len()
+            )
+        })
 }

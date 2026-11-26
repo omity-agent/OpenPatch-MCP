@@ -32,6 +32,17 @@ async fn undo_accepts_ids_and_reports_short_ids_in_both_output_formats() {
     let redone = call_undo(&client, &[reversal]).await;
     assert_eq!(redone.is_error, Some(false));
     assert_eq!(fs::read_to_string(&target).unwrap(), "after\n");
+    fs::write(&target, "conflicting edit\n").unwrap();
+    let conflict = call_undo(&client, &[output_id(&redone)]).await;
+    assert_eq!(conflict.is_error, Some(true));
+    let reason = output_value(&conflict, "/failures/0/reason")
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("conflict") && reason.contains("error applying hunk #1"),
+        "{reason}"
+    );
+    assert_eq!(fs::read_to_string(&target).unwrap(), "conflicting edit\n");
     let empty = call_undo(&client, &[]).await;
     assert_eq!(empty.is_error, Some(true));
     assert_eq!(

@@ -35,6 +35,9 @@ fn failed_chunks_report_numbered_unicode_context_at_file_boundaries() {
     let rendered = applied.render();
     assert_eq!(rendered.matches("Closest match:").count(), 3, "{rendered}");
     for fragment in [
+        "chunk 1 (patch line 3)",
+        "chunk 2 (patch line 6)",
+        "chunk 3 (patch line 9)",
         "\n````\n1: 你好世界，第一段内容 ```\n2: \n````\n",
         "\n```\n2: \n3: 另一个段落，完整内容\n4: \n```\n",
         "\n```\n2: \n3: 另一个段落，完整内容\n4: \n5: 末尾段落，最后内容\n```\n",

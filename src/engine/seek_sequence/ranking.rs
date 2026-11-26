@@ -1,6 +1,5 @@
 use super::{MatchResult, MatchTie, SequenceMatch};
 use rapidfuzz::distance::levenshtein::{Args, BatchComparator};
-
 pub(super) fn select(
     mut candidates: impl Iterator<Item = SequenceMatch>,
     pattern: &[String],
@@ -16,7 +15,6 @@ pub(super) fn select(
     if raw {
         return Err(tie_between(first, second));
     }
-
     let scorer = BatchComparator::new(pattern.iter().flat_map(|line| line.chars()));
     let characters =
         |candidate: SequenceMatch| candidate.slice(lines).iter().flat_map(|line| line.chars());
@@ -43,7 +41,6 @@ pub(super) fn select(
     }
     tie.map_or(Ok(Some(best)), Err)
 }
-
 const fn tie_between(first: SequenceMatch, second: SequenceMatch) -> MatchTie {
     MatchTie {
         first: first.start + 1,
